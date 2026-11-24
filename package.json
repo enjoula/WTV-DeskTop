@@ -6,7 +6,7 @@
   ],
   "version": "1.6.0",
   "versionCode": 160,
-  "buildDate": "20261116",
+  "buildDate": "20261124",
   "description": "看视频 - WTV Desktop Application",
   "main": "src/main/main.js",
   "scripts": {
@@ -24,7 +24,7 @@
     "build:mac": "node build-all.js --mac-only",
     "build:win": "node build-all.js --win-only",
     "build:ubuntu": "node build-all.js --ubuntu-only",
-    "build:react": "npm run build -w src/renderer",
+    "build:react": "GENERATE_SOURCEMAP=false npm run build -w src/renderer",
     "build:icon": "node build/convert-icon.js"
   },
   "keywords": [
@@ -50,14 +50,16 @@
     "electronDownload": {
       "mirror": "https://npmmirror.com/mirrors/electron/"
     },
-    "afterPack": "build/fix-mac-helper-visibility.js",
+    "afterPack": "build/after-pack.js",
     "directories": {
       "output": "dist/Windows"
     },
     "icon": "build/icons/icon.png",
+    "compression": "maximum",
     "files": [
       "src/main/**/*",
       "src/renderer/build/**/*",
+      "!src/renderer/build/**/*.map",
       "package.json"
     ],
     "mac": {
@@ -73,6 +75,9 @@
       "icon": "build/icon.icns",
       "hardenedRuntime": false,
       "gatekeeperAssess": false
+    },
+    "dmg": {
+      "format": "ULFO"
     },
     "win": {
       "target": [

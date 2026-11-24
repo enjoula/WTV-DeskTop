@@ -80,10 +80,10 @@ const FeedbackDialog = ({ videoId, episodeNumber = 0, videoTitle = '', onClose }
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="纠错反馈"
+        aria-label="反馈"
       >
         <div className="feedback-dialog-header">
-          <h3>纠错反馈</h3>
+          <h3>反馈</h3>
           <button type="button" className="feedback-dialog-close" onClick={onClose} aria-label="关闭">
             ×
           </button>

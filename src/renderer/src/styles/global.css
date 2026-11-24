@@ -5121,28 +5121,55 @@ video:focus-visible {
   user-select: none;
 }
 
-/* 纠错：与设置/全屏同尺寸纯图标，不再用文字胶囊 */
-.art-controls .art-control-wtv-feedback {
-  display: flex !important;
-  align-items: center;
-  justify-content: center;
-}
-
-.wtv-feedback-btn {
+/* 反馈：播放区右侧垂直居中，显隐与控制栏（art-control-show）一致 */
+.art-video-player .wtv-feedback-side {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  z-index: 40;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  gap: 4px;
+  min-width: 40px;
+  padding: 10px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.45);
   color: #fff;
-  line-height: 0;
+  cursor: pointer;
   user-select: none;
+  opacity: 0;
+  transform: translate(14px, -50%);
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease;
+  pointer-events: none;
 }
 
-.wtv-feedback-btn svg {
+.art-video-player .wtv-feedback-side .art-icon,
+.art-video-player .wtv-feedback-side svg {
   display: block;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
+  line-height: 0;
+}
+
+.art-video-player .wtv-feedback-side-label {
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+.art-video-player.art-control-show .wtv-feedback-side,
+.art-video-player:not(.wtv-is-playing) .wtv-feedback-side {
+  opacity: 1;
+  transform: translate(0, -50%);
+  pointer-events: auto;
+}
+
+.art-video-player .wtv-feedback-side:hover {
+  background: rgba(0, 0, 0, 0.62);
+  border-color: rgba(255, 255, 255, 0.36);
 }
 
 /* 未开播 / 暂停时强制显示底部控制栏，保证全屏按钮可见。

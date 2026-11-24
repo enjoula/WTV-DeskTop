@@ -76,13 +76,42 @@ class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
   }
 }
 
-/** 控制栏纠错图标：与设置/全屏同为 22px art-icon */
-function getFeedbackControlHtml() {
-  return `<i class="art-icon wtv-feedback-btn" aria-hidden="true">
-    <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">
-      <path fill="currentColor" d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 12h-2v-2h2v2zm0-4h-2V6h2v6z"/>
-    </svg>
-  </i>`;
+const FEEDBACK_SIDE_ICON = `<i class="art-icon" aria-hidden="true">
+  <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 12h-2v-2h2v2zm0-4h-2V6h2v6z"/>
+  </svg>
+</i>`;
+
+/**
+ * 播放区右侧垂直居中「反馈」入口（直接挂在 $player 上，避免 layers 被裁切/遮挡）
+ * 显隐跟控制栏一致，由 CSS 控制。
+ */
+function mountFeedbackSideButton(art, { onFeedbackClick } = {}) {
+  const host = art?.template?.$player || art?.container;
+  if (!host || typeof document === 'undefined') return () => {};
+
+  host.querySelectorAll('.wtv-feedback-side').forEach((node) => {
+    try { node.remove(); } catch (_) { /* ignore */ }
+  });
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'wtv-feedback-side';
+  btn.setAttribute('aria-label', '反馈');
+  btn.title = '反馈';
+  btn.innerHTML = `${FEEDBACK_SIDE_ICON}<span class="wtv-feedback-side-label">反馈</span>`;
+  btn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof onFeedbackClick === 'function') {
+      onFeedbackClick();
+    }
+  });
+  host.appendChild(btn);
+
+  return () => {
+    try { btn.remove(); } catch (_) { /* ignore */ }
+  };
 }
 
 /** 控制栏全屏图标：同时放入进入/退出两态，用 .is-fullscreen 切换显示 */
@@ -179,7 +208,7 @@ const MyArtPlayer = forwardRef(({
   showNextEpisodeButton = false,
   canNextEpisode = false,
   onNextEpisodeClick,
-  onFeedbackClick,  // 控制栏「纠错」入口
+  onFeedbackClick,  // 播放区右侧「反馈」入口
   videoId,          // 用于读取/保存片头片尾配置
   onReady,
   onPlay,
@@ -341,6 +370,7 @@ const MyArtPlayer = forwardRef(({
   // 切换广告过滤时保存当前播放位置，重建后恢复（LunaTV 不做此处理，这里体验更好）
   const pendingResumeRef = useRef(null);
   const fullscreenControlElRef = useRef(null);
+  const feedbackSideCleanupRef = useRef(null);
 
   // ─── 片头/片尾跳过（参考 LunaTV SkipConfig + timeupdate 逻辑）
   const skipConfigRef = useRef(readSkipConfig(videoId));
@@ -550,11 +580,11 @@ const MyArtPlayer = forwardRef(({
                 // Electron 下 Worker 偶发静默停住后不再拉分片，主线程更稳
                 enableWorker: false,
                 lowLatencyMode: false,
-                // 控制缓冲体积：过大 MSE 在换片 destroy 时会卡很久，拖慢下一部起播
-                backBufferLength: 12,
-                maxBufferLength: 45,
-                maxMaxBufferLength: 90,
-                maxBufferSize: 45 * 1000 * 1000,
+                // 预加载约 200s / 200MB；过大时换片 destroy 会变慢，过小则进度条缓冲偏短
+                backBufferLength: 30,
+                maxBufferLength: 200,
+                maxMaxBufferLength: 300,
+                maxBufferSize: 200 * 1000 * 1000,
                 maxBufferHole: 1.5,
                 highBufferWatchdogPeriod: 2,
                 nudgeOffset: 0.1,
@@ -1313,23 +1343,19 @@ const MyArtPlayer = forwardRef(({
         }, 100);
       }
 
-      // 纠错反馈入口：控制栏底部右侧
+      // 反馈入口：播放区右侧垂直居中，显隐与控制栏一致（不放底栏）
       try {
-        art.controls.add({
-          name: 'wtv-feedback',
-          position: 'right',
-          index: 70,
-          html: getFeedbackControlHtml(),
-          tooltip: '纠错反馈',
-          click: () => {
-            if (onFeedbackClickRef.current) {
-              onFeedbackClickRef.current();
-            }
-            return false;
+        if (feedbackSideCleanupRef.current) {
+          try { feedbackSideCleanupRef.current(); } catch (_) { /* ignore */ }
+          feedbackSideCleanupRef.current = null;
+        }
+        feedbackSideCleanupRef.current = mountFeedbackSideButton(art, {
+          onFeedbackClick: () => {
+            if (onFeedbackClickRef.current) onFeedbackClickRef.current();
           },
         });
       } catch (e) {
-        console.error('ArtPlayer 纠错按钮初始化失败:', e);
+        console.error('ArtPlayer 反馈侧栏按钮初始化失败:', e);
       }
 
       // 自定义全屏图标按钮：播放中 / 未开始都显示；只走业务层全屏，不触发原生全屏
@@ -1420,6 +1446,10 @@ const MyArtPlayer = forwardRef(({
       if (rateGateControllerRef.current?.destroy) {
         try { rateGateControllerRef.current.destroy(); } catch (_) { /* ignore */ }
         rateGateControllerRef.current = null;
+      }
+      if (feedbackSideCleanupRef.current) {
+        try { feedbackSideCleanupRef.current(); } catch (_) { /* ignore */ }
+        feedbackSideCleanupRef.current = null;
       }
       teardownPlayer(artInstanceRef.current, hlsInstanceRef.current);
       artInstanceRef.current = null;

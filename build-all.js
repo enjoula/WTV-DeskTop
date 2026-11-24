@@ -43,11 +43,15 @@ function cleanCache() {
 
 // 构建 React 应用
 function buildReact() {
-  log('📦 开始构建 React 应用...', 'blue');
+  log('📦 开始构建 React 应用（关闭 sourcemap）...', 'blue');
   try {
     execSync('cd src/renderer && npm run build', {
       stdio: 'inherit',
       cwd: process.cwd(),
+      env: {
+        ...process.env,
+        GENERATE_SOURCEMAP: 'false',
+      },
     });
     log('✅ React 应用构建完成\n', 'green');
   } catch (error) {
