@@ -3,7 +3,7 @@ import apiClient from './client';
 import { getDevicePlatformAsync, getDevicePlatform } from '../utils/platform';
 
 // 检查应用更新
-// platform: 'DeskTop-Mac-Intel' | 'DeskTop-Mac-ARM' | 'DeskTop-Win'
+// platform: 'DeskTop-Mac-Intel' | 'DeskTop-Mac-ARM' | 'DeskTop-Win' | 'DeskTop-Linux'
 // versionCode: 当前版本的 versionCode
 // device: 登录/注册同款设备标识，已登录时服务端写入 user_tokens.device
 export const checkUpdate = async (platform, versionCode) => {

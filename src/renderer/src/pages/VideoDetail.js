@@ -27,6 +27,12 @@ import { getVideoPlayHistory, updatePlayProgress } from '../utils/playHistory';
 import { getPlayerSettings, updatePlayerSetting } from '../utils/playerSettings';
 import { PlaybackController } from '../utils/playbackController';
 import { fetchFavorites } from '../store/favoriteSlice';
+import {
+  VIDEO_DOWNLOAD_ENABLED,
+  downloadVideoToDisk,
+  formatDownloadBytes,
+  formatDownloadSpeed,
+} from '../utils/videoDownload';
 
 /** 播放/连播调试：控制台搜 WTV_PLAY_LOG；主进程终端也会打印（需 Electron + preload） */
 function wtvPlayLog(tag, payload) {
@@ -108,6 +114,21 @@ const VideoDetail = () => {
   const [activeEpisodeGroup, setActiveEpisodeGroup] = useState(0); // 当前显示的分段索引
   const [showActorsModal, setShowActorsModal] = useState(false); // 演员弹窗显示状态
   const [showFeedbackDialog, setShowFeedbackDialog] = useState(false); // 纠错反馈弹窗
+  const [videoDownloadState, setVideoDownloadState] = useState({
+    active: false,
+    downloadId: null,
+    fileName: '',
+    status: 'idle',
+    progress: 0,
+    downloaded: 0,
+    total: 0,
+    speed: 0,
+    filePath: null,
+    error: null,
+    segmentCompleted: 0,
+    segmentTotal: 0,
+  });
+  const videoDownloadBusyRef = useRef(false);
   const [isMoviePlaying, setIsMoviePlaying] = useState(false); // 电影是否正在播放
   const [isEpisodePlaying, setIsEpisodePlaying] = useState(false); // 电视剧/动漫/综艺/纪录片是否正在播放
   const [playerReady, setPlayerReady] = useState(false); // 播放器是否准备好
@@ -1422,6 +1443,147 @@ const VideoDetail = () => {
     navigate('/login', { state: buildLoginRedirectState('playback') });
     return false;
   }, [buildLoginRedirectState, isAuthenticated, navigate]);
+
+  /** 下载电影或指定剧集到本地 */
+  const handleDownloadVideo = useCallback(async (episodeNumber = null) => {
+    if (!VIDEO_DOWNLOAD_ENABLED || !window.electronAPI?.downloadVideo) {
+      showCenterTip('下载功能已禁用');
+      return;
+    }
+    if (videoDownloadBusyRef.current) {
+      showCenterTip('已有下载任务进行中');
+      return;
+    }
+
+    const canDownload = await promptLoginBeforePlayback();
+    if (!canDownload) {
+      return;
+    }
+
+    const apiType = mapVideoType(videoInfo?.type || currentCategory || 'tv');
+    const isMovie = apiType === 'movie';
+    if (!isMovie && (episodeNumber === null || episodeNumber === undefined || episodeNumber === '')) {
+      showCenterTip('请选择要下载的剧集');
+      return;
+    }
+
+    const videoId = videoInfo?.videoid || videoInfo?.vod_id || id;
+    const title = videoInfo?.title || videoInfo?.name || '未命名';
+    if (!videoId) {
+      showCenterTip('无法下载：缺少视频 ID');
+      return;
+    }
+
+    videoDownloadBusyRef.current = true;
+    setVideoDownloadState({
+      active: true,
+      downloadId: null,
+      fileName: '',
+      status: 'preparing',
+      progress: 0,
+      downloaded: 0,
+      total: 0,
+      speed: 0,
+      filePath: null,
+      error: null,
+      segmentCompleted: 0,
+      segmentTotal: 0,
+    });
+    showCenterTip(isMovie ? '正在准备下载…' : `正在准备下载第${episodeNumber}集…`);
+
+    try {
+      const result = await downloadVideoToDisk({
+        title,
+        isMovie,
+        episodeNumber: isMovie ? null : episodeNumber,
+        type: apiType,
+        videoid: videoId,
+        onProgress: (data) => {
+          if (!data) return;
+          setVideoDownloadState((prev) => ({
+            ...prev,
+            active: true,
+            downloadId: data.downloadId || prev.downloadId,
+            fileName: data.fileName || prev.fileName,
+            status: data.status || prev.status,
+            progress: typeof data.progress === 'number' ? data.progress : prev.progress,
+            downloaded: data.downloaded ?? prev.downloaded,
+            total: data.total ?? prev.total,
+            speed: data.speed ?? prev.speed,
+            filePath: data.filePath || prev.filePath,
+            error: data.error || null,
+            segmentCompleted: data.segmentCompleted ?? prev.segmentCompleted,
+            segmentTotal: data.segmentTotal ?? prev.segmentTotal,
+          }));
+        },
+      });
+
+      if (result?.cancelled) {
+        setVideoDownloadState((prev) => ({
+          ...prev,
+          active: false,
+          status: 'cancelled',
+        }));
+        showCenterTip('已取消保存');
+        return;
+      }
+
+      if (result?.success) {
+        setVideoDownloadState((prev) => ({
+          ...prev,
+          active: true,
+          status: 'completed',
+          progress: 100,
+          filePath: result.filePath || prev.filePath,
+        }));
+        showCenterTip('下载完成');
+      }
+    } catch (error) {
+      console.error('视频下载失败:', error);
+      const message = error?.message || '下载失败';
+      setVideoDownloadState((prev) => ({
+        ...prev,
+        active: true,
+        status: 'error',
+        error: message,
+      }));
+      showCenterTip(message);
+    } finally {
+      videoDownloadBusyRef.current = false;
+    }
+  }, [currentCategory, id, promptLoginBeforePlayback, videoInfo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleCancelVideoDownload = useCallback(async () => {
+    const downloadId = videoDownloadState.downloadId;
+    if (!downloadId || !window.electronAPI?.cancelVideoDownload) {
+      return;
+    }
+    try {
+      await window.electronAPI.cancelVideoDownload(downloadId);
+      showCenterTip('正在取消下载…');
+    } catch (error) {
+      console.error('取消下载失败:', error);
+    }
+  }, [videoDownloadState.downloadId]);
+
+  const handleRevealDownloadedFile = useCallback(async () => {
+    const filePath = videoDownloadState.filePath;
+    if (!filePath || !window.electronAPI?.showDownloadedFile) return;
+    try {
+      await window.electronAPI.showDownloadedFile(filePath);
+    } catch (error) {
+      showCenterTip(error?.message || '无法打开文件位置');
+    }
+  }, [videoDownloadState.filePath]);
+
+  const dismissVideoDownloadPanel = useCallback(() => {
+    setVideoDownloadState((prev) => ({
+      ...prev,
+      active: false,
+      status: 'idle',
+      error: null,
+    }));
+  }, []);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const handlePlay = async (episodeNumber, options = {}) => {
@@ -3514,6 +3676,19 @@ const VideoDetail = () => {
                   title={`第${episodeNumber}集${isNew ? ' (新)' : ''}`}
                 >
                   <span className="episode-number">{episodeNumStr}</span>
+                  {VIDEO_DOWNLOAD_ENABLED && window.electronAPI?.downloadVideo ? (
+                    <button
+                      type="button"
+                      className="episode-download-btn"
+                      title={`下载第${episodeNumber}集`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownloadVideo(episodeNumber);
+                      }}
+                    >
+                      ↓
+                    </button>
+                  ) : null}
                   {isNew && <span className="episode-new-badge">新</span>}
                   {progressPercent > 0 && (
                     <div className="episode-progress">
@@ -3653,6 +3828,17 @@ const VideoDetail = () => {
                     >
                       {isFavorite ? '❤️' : '🤍'}
                     </button>
+                    {VIDEO_DOWNLOAD_ENABLED && isMovieType && window.electronAPI?.downloadVideo ? (
+                      <button
+                        type="button"
+                        className="title-download-btn"
+                        onClick={() => handleDownloadVideo(null)}
+                        title="下载电影"
+                        disabled={videoDownloadState.active && !['completed', 'error', 'cancelled'].includes(videoDownloadState.status)}
+                      >
+                        下载
+                      </button>
+                    ) : null}
                     <div 
                       className={`video-detail-title-container ${videoInfo.title && videoInfo.title.length > 15 ? 'scrollable' : ''}`}
                     >
@@ -5388,11 +5574,93 @@ const VideoDetail = () => {
   const feedbackIsMovie = feedbackVideoType === 'movie' || feedbackVideoType === 'movies';
   const feedbackEpisodeNumber = feedbackIsMovie ? 0 : (Number(selectedEpisode) || 0);
 
+  const renderVideoDownloadPanel = () => {
+    if (!videoDownloadState.active) return null;
+    const {
+      status,
+      progress,
+      downloaded,
+      total,
+      speed,
+      fileName,
+      error,
+      filePath,
+      segmentCompleted,
+      segmentTotal,
+    } = videoDownloadState;
+
+    const statusText =
+      status === 'preparing' || status === 'starting'
+        ? '准备中…'
+        : status === 'parsing'
+          ? '解析播放列表…'
+          : status === 'downloading'
+            ? '下载中…'
+            : status === 'completed'
+              ? '下载完成'
+              : status === 'error'
+                ? '下载失败'
+                : status === 'cancelled'
+                  ? '已取消'
+                  : '处理中…';
+
+    const detailText =
+      status === 'error'
+        ? error || '未知错误'
+        : segmentTotal > 0
+          ? `分片 ${segmentCompleted}/${segmentTotal}`
+          : total > 0
+            ? `${formatDownloadBytes(downloaded)} / ${formatDownloadBytes(total)}`
+            : downloaded > 0
+              ? formatDownloadBytes(downloaded)
+              : '';
+
+    return (
+      <div className={`video-download-panel status-${status}`}>
+        <div className="video-download-panel-main">
+          <div className="video-download-panel-title">
+            <span>{statusText}</span>
+            {fileName ? <span className="video-download-panel-name">{fileName}</span> : null}
+          </div>
+          {(status === 'downloading' || status === 'parsing' || status === 'preparing' || status === 'starting') && (
+            <div className="video-download-progress-track">
+              <div
+                className="video-download-progress-fill"
+                style={{ width: `${Math.min(100, Math.max(0, progress || 0))}%` }}
+              />
+            </div>
+          )}
+          <div className="video-download-panel-meta">
+            {detailText ? <span>{detailText}</span> : null}
+            {status === 'downloading' && speed > 0 ? (
+              <span>{formatDownloadSpeed(speed)}</span>
+            ) : null}
+            {typeof progress === 'number' && status === 'downloading' ? (
+              <span>{progress.toFixed(1)}%</span>
+            ) : null}
+          </div>
+        </div>
+        <div className="video-download-panel-actions">
+          {(status === 'downloading' || status === 'parsing' || status === 'starting') && videoDownloadState.downloadId ? (
+            <button type="button" onClick={handleCancelVideoDownload}>取消</button>
+          ) : null}
+          {status === 'completed' && filePath ? (
+            <button type="button" onClick={handleRevealDownloadedFile}>打开位置</button>
+          ) : null}
+          {(status === 'completed' || status === 'error' || status === 'cancelled') ? (
+            <button type="button" onClick={dismissVideoDownloadPanel}>关闭</button>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="video-detail-page">
       {renderVideoHeader()}
       {renderVideoContent()}
       {renderActorsModal()}
+      {renderVideoDownloadPanel()}
       {showFeedbackDialog ? (
         <FeedbackDialog
           videoId={id}

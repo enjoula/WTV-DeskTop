@@ -60,15 +60,18 @@ const UpdateDialog = ({
     });
   }, [updateInfo, isForce]);
 
-  // 监听下载进度（仅当使用内部状态时）
+  // 仅内部自管下载时监听进度；有外部 onDownload（App 托管）时不要订阅，
+  // 避免 idle→downloading 清理时误删 App 的进度监听
   React.useEffect(() => {
-    if (externalDownloadState !== 'idle') {
-      // 使用外部状态，不需要监听
-      return;
+    if (typeof onDownload === 'function') {
+      return undefined;
     }
-    
+    if (externalDownloadState !== 'idle') {
+      return undefined;
+    }
+
     if (!window.electronAPI || !window.electronAPI.onDownloadProgress) {
-      return;
+      return undefined;
     }
 
     const cleanup = window.electronAPI.onDownloadProgress((data) => {
@@ -76,19 +79,14 @@ const UpdateDialog = ({
       setInternalDownloadProgress(data.progress || 0);
       setInternalDownloadedBytes(data.downloaded || 0);
       setInternalTotalBytes(data.total || 0);
-      // 更新速度：只在速度大于0时更新状态，避免闪烁
-      if (data.speed !== undefined && data.speed !== null) {
-        if (data.speed > 0) {
-          downloadSpeedRef.current = data.speed;
-          setInternalDownloadSpeed(data.speed);
-        } else if (downloadSpeedRef.current > 0) {
-          // 如果速度变为0但之前有速度，保持显示之前的速度（避免闪烁）
-        }
+      if (data.speed !== undefined && data.speed !== null && data.speed > 0) {
+        downloadSpeedRef.current = data.speed;
+        setInternalDownloadSpeed(data.speed);
       }
     });
 
     return cleanup;
-  }, [externalDownloadState]);
+  }, [externalDownloadState, onDownload]);
 
   // 检查内容是否可以滚动，控制滚动提示的显示
   React.useEffect(() => {
@@ -158,16 +156,13 @@ const UpdateDialog = ({
     return formatFileSize(bytesPerSecond) + '/s';
   };
 
-  // 处理下载（仅当使用内部状态时）
+  // 有外部 onDownload 时交给 App（手动检测先弹窗再下）；否则走内部下载
   const handleDownload = async () => {
-    if (externalDownloadState !== 'idle') {
-      // 使用外部状态，下载由外部控制
-      if (onDownload) {
-        onDownload();
-      }
+    if (typeof onDownload === 'function') {
+      onDownload();
       return;
     }
-    
+
     if (!updateInfo || !updateInfo.download_url) {
       console.error('更新信息或下载链接不存在');
       return;
@@ -186,7 +181,6 @@ const UpdateDialog = ({
       setInternalTotalBytes(0);
       setInternalErrorMessage(null);
 
-      // 从 URL 中提取文件名，或使用默认名称
       const url = new URL(updateInfo.download_url);
       const fileName = url.pathname.split('/').pop() || `update-${updateInfo.version_name || Date.now()}.exe`;
 
@@ -333,6 +327,18 @@ const UpdateDialog = ({
             </div>
           )}
 
+          {/* 手动检测：先展示更新内容，可下载或取消 */}
+          {downloadState === 'idle' && (
+            <div className="update-dialog-actions-new">
+              <button className="update-button-secondary" onClick={onClose}>
+                取消
+              </button>
+              <button className="update-button-primary" onClick={handleDownload}>
+                立即下载
+              </button>
+            </div>
+          )}
+
           {/* 下载进度区域 */}
           {downloadState === 'downloading' && (
             <div className="update-download-progress">
@@ -427,7 +433,16 @@ const UpdateDialog = ({
           </div>
         </div>
 
-        {/* (D) 按钮区域 - 只在下载完成后显示 */}
+        {/* 手动检测强制更新：展示内容后由用户点下载（不可取消） */}
+        {downloadState === 'idle' && (
+          <div className="update-force-actions">
+            <button className="update-button-force-primary" onClick={handleDownload}>
+              立即下载
+            </button>
+          </div>
+        )}
+
+        {/* 下载完成后安装 */}
         {downloadState === 'completed' && (
         <div className="update-force-actions">
             <button className="update-button-force-primary" onClick={handleInstall} disabled={installing}>

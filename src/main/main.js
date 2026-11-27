@@ -5,6 +5,11 @@ const https = require('https');
 const http = require('http');
 const { Transform } = require('stream');
 const { spawn } = require('child_process');
+const {
+  startVideoDownload,
+  cancelVideoDownload,
+  showDownloadedFile,
+} = require('./videoDownload');
 
 console.log('📦 [主进程] main.js 正在加载...');
 
@@ -880,38 +885,11 @@ function resolveLoginDevice() {
   return 'DeskTop-Linux';
 }
 
-// 获取平台信息（用于更新检查，格式保持 DeskTop-Mac-ARM / DeskTop-Win）
+// 获取平台信息（用于更新检查）：DeskTop-Mac-ARM / DeskTop-Mac-Intel / DeskTop-Win / DeskTop-Linux
 ipcMain.handle('get-platform', () => {
-  const platform = process.platform;
-  const arch = process.arch;
-  
-  console.log('获取平台信息 - platform:', platform, 'arch:', arch);
-  
-  // 根据平台和架构返回对应的字符串
-  if (platform === 'darwin') {
-    // Mac 平台：区分 ARM 和 Intel
-    // arm64 = Apple Silicon (M1/M2/M3 等)
-    // x64 = Intel Mac
-    if (arch === 'arm64') {
-      const result = 'DeskTop-Mac-ARM';
-      console.log('返回平台:', result);
-      return result;
-    } else {
-      // x64 或其他架构都视为 Intel Mac
-      const result = 'DeskTop-Mac-Intel';
-      console.log('返回平台:', result);
-      return result;
-    }
-  } else if (platform === 'win32') {
-    const result = 'DeskTop-Win';
-    console.log('返回平台:', result);
-    return result;
-  } else {
-    // Linux 或其他平台，默认返回 DeskTop-Mac-Intel（可以根据需要调整）
-    const result = 'DeskTop-Mac-Intel';
-    console.log('返回平台（默认）:', result);
-    return result;
-  }
+  const result = resolveLoginDevice();
+  console.log('获取平台信息 - platform:', process.platform, 'arch:', process.arch, '→', result);
+  return result;
 });
 
 // 登录/注册 device：DeskTop-设备型号
@@ -1477,6 +1455,7 @@ ipcMain.handle('download-update', async (event, downloadUrl, fileName) => {
       let lastUpdateTime = Date.now();
       let lastDownloadedBytes = 0;
       let lastProgressUpdateTime = Date.now();
+      let lastReportedSpeed = 0;
       let isCompleted = false;
       
       // 监听文件写入完成事件
@@ -1547,14 +1526,11 @@ ipcMain.handle('download-update', async (event, downloadUrl, fileName) => {
             });
           }
           
-          // 计算下载速度（每0.5秒更新一次）
+          // 计算下载速度（每0.5秒更新一次）；未到间隔时沿用上次速度，避免 UI 一直为 0
           const now = Date.now();
           const timeDiff = (now - lastUpdateTime) / 1000; // 秒
-          let speed = 0;
-          
-          // 只在0.5秒间隔时计算和更新速度
           if (timeDiff >= 0.5) {
-            speed = (downloadedBytes - lastDownloadedBytes) / timeDiff;
+            lastReportedSpeed = (downloadedBytes - lastDownloadedBytes) / timeDiff;
             lastUpdateTime = now;
             lastDownloadedBytes = downloadedBytes;
           }
@@ -1573,7 +1549,7 @@ ipcMain.handle('download-update', async (event, downloadUrl, fileName) => {
                 progress: Math.min(progress, 100),
                 downloaded: downloadedBytes,
                 total: totalBytes,
-                speed: speed // 只在速度更新时发送新速度，否则发送0
+                speed: lastReportedSpeed
               });
             }
             lastProgressUpdateTime = now;
@@ -1655,6 +1631,11 @@ ipcMain.handle('download-update', async (event, downloadUrl, fileName) => {
     }
   });
 });
+
+// 下载电影 / 剧集到本地（HLS 合并为 .ts，直链按原扩展名）
+ipcMain.handle('download-video', (event, payload) => startVideoDownload(event, payload));
+ipcMain.handle('cancel-video-download', (event, downloadId) => cancelVideoDownload(event, downloadId));
+ipcMain.handle('show-downloaded-file', (event, filePath) => showDownloadedFile(event, filePath));
 
 // 安装更新文件：先退出当前程序，再按平台延迟启动安装包
 ipcMain.handle('install-update', async (event, filePath) => {

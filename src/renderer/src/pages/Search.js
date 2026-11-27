@@ -321,7 +321,7 @@ const Search = () => {
     if (hasSearched && keyword && !searchResults.loading && results.length === 0) {
       return (
         <div className="no-results">
-          <p>没有找到与 "{keyword}" 相关的视频</p>
+          <p>没有找到与“{keyword}”相关内容，请您换个关键词尝试</p>
         </div>
       );
     }

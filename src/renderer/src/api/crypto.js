@@ -26,6 +26,7 @@ const AUTH_ENCRYPT_PATHS = [
   '/user/avatar',
   '/user/logout',
   '/user/favorites',
+  '/user/messages',
   '/user/watch-history',
   '/user/watch-progress',
   '/membership/me',

@@ -487,6 +487,146 @@ body {
   box-shadow: 0 10px 28px rgba(255, 71, 87, 0.35);
 }
 
+.episode-download-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+  padding: 0;
+  margin: 0;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.episode-item:hover .episode-download-btn,
+.episode-item.active .episode-download-btn {
+  opacity: 1;
+}
+
+.episode-download-btn:hover {
+  background: rgba(255, 71, 87, 0.9);
+}
+
+.title-download-btn {
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5f5f5;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.title-download-btn:hover {
+  background: rgba(255, 71, 87, 0.85);
+  border-color: transparent;
+}
+
+.title-download-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.video-download-panel {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 12000;
+  width: min(360px, calc(100vw - 32px));
+  background: rgba(22, 22, 22, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  color: #eee;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.video-download-panel-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.video-download-panel-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.video-download-panel-name {
+  color: #aaa;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-download-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.video-download-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff6b6b, #ff4757);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.video-download-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 12px;
+  color: #aaa;
+}
+
+.video-download-panel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.video-download-panel-actions button {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #eee;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.video-download-panel-actions button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.video-download-panel.status-completed .video-download-panel-title span:first-child {
+  color: #7dffa3;
+}
+
+.video-download-panel.status-error .video-download-panel-title span:first-child {
+  color: #ff8f8f;
+}
+
 .episode-number {
   font-weight: 600;
 }
@@ -1100,6 +1240,33 @@ html.wtv-popup-window .main-content {
 
 .user-dropdown-menu a:last-child {
   border-bottom: none;
+}
+
+.header-messages-link {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.header-unread-badge,
+.profile-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.profile-unread-badge {
+  margin-left: 8px;
 }
 
 /* 改进全局文字选择颜色 */
@@ -6513,16 +6680,225 @@ video:focus-visible {
   font-size: 18px;
 }
 
-.app-version-info {
-  margin-top: 12px;
+.profile-card-about .info-item-version-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.app-version-value {
-  font-size: 12px;
-  color: #bbb;
+.profile-card-about .info-item-version-row .info-item-label {
+  margin-bottom: 0;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.app-version-mono {
   font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
-  letter-spacing: 0.5px;
-  user-select: text;
+  letter-spacing: 0.3px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #555;
+}
+
+.check-update-inline-btn {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(71, 77, 249, 0.1);
+  color: #474df9;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
+
+.check-update-inline-btn:hover:not(:disabled) {
+  background: #474df9;
+  color: #fff;
+  transform: translateY(-1px);
+}
+
+.check-update-inline-btn:disabled,
+.check-update-inline-btn.is-checking {
+  cursor: default;
+  background: rgba(0, 0, 0, 0.06);
+  color: #888;
+  transform: none;
+}
+
+/* Messages Page */
+.messages-page {
+  min-height: 100vh;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 32px 20px 48px;
+}
+
+.messages-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.messages-title {
+  margin: 0 0 6px;
+  font-size: 28px;
+  font-weight: 700;
+  color: #1f2937;
+}
+
+.messages-subtitle {
+  margin: 0;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+.messages-actions {
+  display: flex;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.messages-primary-btn,
+.messages-secondary-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.messages-primary-btn {
+  background: #474df9;
+  color: #fff;
+}
+
+.messages-primary-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.messages-secondary-btn {
+  background: rgba(71, 77, 249, 0.1);
+  color: #474df9;
+}
+
+.messages-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.messages-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  border-radius: 14px;
+  padding: 16px 18px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.messages-item:hover {
+  border-color: #c7d2fe;
+  box-shadow: 0 6px 18px rgba(71, 77, 249, 0.08);
+}
+
+.messages-item.is-unread {
+  border-color: #a5b4fc;
+  background: #f8f9ff;
+}
+
+.messages-item-top {
+  display: flex;
+  gap: 12px;
+}
+
+.messages-item-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.messages-item.is-unread .messages-item-dot {
+  background: #474df9;
+}
+
+.messages-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.messages-item-title-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+
+.messages-item-title-row h3 {
+  margin: 0;
+  font-size: 16px;
+  color: #111827;
+}
+
+.messages-item-title-row time {
+  color: #9ca3af;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.messages-item-content {
+  margin: 0;
+  color: #4b5563;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.messages-item-content.is-full {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.messages-empty,
+.messages-footer {
+  text-align: center;
+  color: #6b7280;
+  padding: 28px 0 8px;
+}
+
+.messages-end {
+  font-size: 13px;
+}
+
+@media (max-width: 768px) {
+  .messages-header {
+    flex-direction: column;
+  }
+
+  .messages-actions {
+    width: 100%;
+  }
+
+  .messages-actions button {
+    flex: 1;
+  }
 }
 
 @media (max-width: 768px) {

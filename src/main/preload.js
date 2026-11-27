@@ -44,12 +44,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadUpdate: (downloadUrl, fileName) => ipcRenderer.invoke('download-update', downloadUrl, fileName),
   installUpdate: (filePath) => ipcRenderer.invoke('install-update', filePath),
   onDownloadProgress: (callback) => {
-    ipcRenderer.on('download-progress', (event, data) => callback(data));
-    // 返回清理函数
+    // 必须按 handler 移除，禁止 removeAllListeners，否则会清掉 App 侧进度监听
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('download-progress', handler);
     return () => {
-      ipcRenderer.removeAllListeners('download-progress');
+      ipcRenderer.removeListener('download-progress', handler);
     };
   },
+  /** 下载电影/剧集（当前已禁用，不暴露可用 API） */
+  downloadVideo: null,
+  cancelVideoDownload: null,
+  showDownloadedFile: null,
+  onVideoDownloadProgress: null,
   isFullScreen: () => ipcRenderer.invoke('is-full-screen'),
   setFullScreen: (flag) => ipcRenderer.invoke('set-full-screen', flag),
   /** 窗口进入/退出系统全屏时同步到渲染进程 */

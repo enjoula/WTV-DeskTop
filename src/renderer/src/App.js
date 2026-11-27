@@ -11,18 +11,25 @@ import LoginDialog from './components/LoginDialog';
 import { getDevicePlatformAsync } from './utils/platform';
 import { syncFromPlayHistory } from './utils/playlist';
 import { setPlaylist } from './store/videoSlice';
+import { shouldForceUpdate } from './utils/appUpdate';
+import { showCenterTip } from './utils/tips';
 import './App.css';
 
 function App() {
-  const appLaunchTimestampRef = React.useRef(Date.now());
   const versionCodeRef = React.useRef(null);
   const platformRef = React.useRef(null);
+  const versionNameRef = React.useRef(null);
+  /** 本次打开（前台会话）是否已在首页触发过自动检测 */
+  const checkedThisOpenRef = React.useRef(false);
+  const checkingRef = React.useRef(false);
   const [version, setVersion] = React.useState(null);
   const [versionCode, setVersionCode] = React.useState(null);
   const [platform, setPlatform] = React.useState(null);
   const [updateInfo, setUpdateInfo] = React.useState(null);
   const [isForceUpdate, setIsForceUpdate] = React.useState(false);
   const [showUpdateDialog, setShowUpdateDialog] = React.useState(false);
+  /** auto: 静默下完再弹；manual: 先弹窗展示内容，用户再下载/取消 */
+  const [updateFlow, setUpdateFlow] = React.useState('auto');
   // 后台下载状态管理
   const [downloadState, setDownloadState] = React.useState('idle'); // idle, downloading, completed, error
   const [downloadedFilePath, setDownloadedFilePath] = React.useState(null);
@@ -47,21 +54,24 @@ function App() {
     onExtra: null,
   });
 
-  // 后台静默下载更新
-  const handleBackgroundDownload = React.useCallback(async (downloadUrl, fileName) => {
+  // 后台下载更新（自动检测静默；手动检测时弹窗保持展示进度）
+  const handleBackgroundDownload = React.useCallback(async (downloadUrl, fileName, options = {}) => {
+    const { keepDialogVisible = false } = options;
     const maxRetryAttempts = 3;
     if (!window.electronAPI || !window.electronAPI.downloadUpdate) {
       console.error('下载 API 不可用');
       setDownloadState('error');
       setDownloadErrorMessage('下载功能不可用');
-      // 🔧 下载失败时不显示弹窗，避免黑屏
-      setShowUpdateDialog(false);
+      if (!keepDialogVisible) {
+        setShowUpdateDialog(false);
+      }
       return;
     }
 
     try {
-      // 🔧 确保下载过程中不显示弹窗
-      setShowUpdateDialog(false);
+      if (!keepDialogVisible) {
+        setShowUpdateDialog(false);
+      }
       setDownloadState('downloading');
       setDownloadProgress(0);
       setDownloadedBytes(0);
@@ -147,72 +157,52 @@ function App() {
     };
   }, []);
 
-  // 检查应用更新
-  const handleCheckUpdate = React.useCallback(async (currentVersionCode, currentPlatform) => {
+  // 检查应用更新（manual=true 时给出 Toast 反馈）
+  const handleCheckUpdate = React.useCallback(async (currentVersionCode, currentPlatform, options = {}) => {
+    const { manual = false } = options;
     if (!currentVersionCode || !currentPlatform) {
       console.log('版本信息不完整，跳过更新检查');
+      if (manual) showCenterTip('版本信息不完整，请稍后重试');
       return;
     }
 
     try {
-      console.log('开始检查更新，平台:', currentPlatform, '版本码:', currentVersionCode);
+      console.log('开始检查更新，平台:', currentPlatform, '版本码:', currentVersionCode, 'manual:', manual);
       const response = await checkUpdate(currentPlatform, currentVersionCode);
-      
-      console.log('更新检查完整响应:', response);
-      console.log('更新检查响应 data:', response.data);
-      
-      // 处理不同的响应数据结构
+
       let updateData = null;
-      
-      // 情况1: response.data.data.has_update
       if (response.data?.data?.has_update !== undefined) {
         updateData = response.data.data;
-        console.log('使用数据结构: response.data.data');
-      }
-      // 情况2: response.data.has_update
-      else if (response.data?.has_update !== undefined) {
+      } else if (response.data?.has_update !== undefined) {
         updateData = response.data;
-        console.log('使用数据结构: response.data');
-      }
-      // 情况3: response.has_update (直接返回)
-      else if (response.has_update !== undefined) {
+      } else if (response.has_update !== undefined) {
         updateData = response;
-        console.log('使用数据结构: response');
       }
-      
-      console.log('提取的更新数据:', updateData);
-      
+
       if (updateData && updateData.has_update) {
-        console.log('检测到更新，开始后台静默下载');
-        
-        // 处理 is_force 字段，支持多种格式：布尔值、字符串 "true"/"1"、数字 1
-        let isForce = false;
-        if (updateData.is_force !== undefined && updateData.is_force !== null) {
-          if (typeof updateData.is_force === 'boolean') {
-            isForce = updateData.is_force;
-          } else if (typeof updateData.is_force === 'string') {
-            isForce = updateData.is_force.toLowerCase() === 'true' || updateData.is_force === '1';
-          } else if (typeof updateData.is_force === 'number') {
-            isForce = updateData.is_force === 1;
-          }
-        }
-        
-        // 验证必要字段
         if (!updateData.download_url) {
           console.error('更新数据缺少 download_url，无法进行更新');
+          if (manual) showCenterTip('更新信息不完整，请稍后重试');
           return;
         }
-        
-        console.log('更新数据详情:', {
+
+        // 强制：is_force=true，或 version_code 百位变化（如 158→200）
+        const isForce = shouldForceUpdate(
+          updateData.is_force,
+          currentVersionCode,
+          updateData.version_code
+        );
+
+        console.log('检测到更新', {
           version_code: updateData.version_code,
+          local_version_code: currentVersionCode,
           version_name: updateData.version_name,
-          download_url: updateData.download_url,
           is_force: updateData.is_force,
           is_force_parsed: isForce,
-          is_force_type: typeof updateData.is_force,
+          manual,
           platform: currentPlatform
         });
-        
+
         const info = {
           version_code: updateData.version_code,
           version_name: updateData.version_name,
@@ -220,32 +210,98 @@ function App() {
           update_content: updateData.update_content,
           file_size: updateData.file_size
         };
-        
-        // 设置更新信息（但不显示弹窗）
+
         setUpdateInfo(info);
         setIsForceUpdate(isForce);
-        // 🔧 确保下载过程中不显示弹窗
-        setShowUpdateDialog(false);
-        setDownloadState('idle'); // 重置下载状态
-        
-        // 立即开始后台静默下载
-        const url = new URL(updateData.download_url);
-        const fileName = url.pathname.split('/').pop() || `update-${updateData.version_name || Date.now()}.exe`;
-        console.log('开始后台下载，文件名:', fileName);
-        handleBackgroundDownload(updateData.download_url, fileName);
+        setDownloadState('idle');
+        setDownloadedFilePath(null);
+
+        if (manual) {
+          // 手动检测：先展示更新内容，用户自行下载或取消
+          setUpdateFlow('manual');
+          setShowUpdateDialog(true);
+        } else {
+          // 自动检测：静默下载，下完再弹
+          setUpdateFlow('auto');
+          setShowUpdateDialog(false);
+          const url = new URL(updateData.download_url);
+          const fileName = url.pathname.split('/').pop() || `update-${updateData.version_name || Date.now()}.exe`;
+          handleBackgroundDownload(updateData.download_url, fileName);
+        }
       } else {
         console.log('当前已是最新版本，has_update:', updateData?.has_update);
-        // 确保没有更新时，清除更新状态
         setUpdateInfo(null);
         setIsForceUpdate(false);
         setShowUpdateDialog(false);
         setDownloadState('idle');
+        setUpdateFlow('auto');
+        if (manual) showCenterTip('当前已是最新版本');
       }
     } catch (error) {
       console.error('检查更新失败:', error);
-      console.error('错误详情:', error.response?.data || error.message);
+      if (manual) showCenterTip('检测更新失败，请稍后重试');
     }
-  }, [handleBackgroundDownload]);
+  }, [handleBackgroundDownload, version]);
+
+  const pendingHomeCheckRef = React.useRef(false);
+
+  /**
+   * 每次打开进首页检测一次；同一次前台会话内去重。
+   * force/manual 可绕过去重（登录后再查、手动检测）。
+   */
+  const scheduleAppUpdateCheck = React.useCallback(async (options = {}) => {
+    const { force = false, manual = false } = options;
+    if (!force && !manual && checkedThisOpenRef.current) return;
+    if (checkingRef.current) return;
+
+    const code = versionCodeRef.current;
+    const currentPlatform = platformRef.current;
+    if (!code || !currentPlatform) {
+      // 首页已触发但版本未就绪：就绪后补检
+      if (!manual) pendingHomeCheckRef.current = true;
+      console.log('更新检测：版本信息不完整，等待就绪');
+      return;
+    }
+
+    if (!manual) {
+      checkedThisOpenRef.current = true;
+      pendingHomeCheckRef.current = false;
+    }
+    checkingRef.current = true;
+    if (manual) showCenterTip('正在检测更新');
+
+    try {
+      await handleCheckUpdate(code, currentPlatform, { manual });
+    } finally {
+      checkingRef.current = false;
+    }
+  }, [handleCheckUpdate]);
+
+  // 版本/平台就绪后，补跑首页待检
+  React.useEffect(() => {
+    if (!versionCode || !platform) return;
+    if (pendingHomeCheckRef.current || window.__wtvOnHomeForUpdate) {
+      scheduleAppUpdateCheck();
+    }
+  }, [versionCode, platform, scheduleAppUpdateCheck]);
+
+  // 供 Routes / Profile 调用
+  React.useEffect(() => {
+    window.scheduleAppUpdateCheck = (opts) => {
+      scheduleAppUpdateCheck(opts || {});
+    };
+    window.checkAppUpdateManual = () => {
+      scheduleAppUpdateCheck({ force: true, manual: true });
+    };
+    window.markAppUpdateSessionOpen = () => {
+      checkedThisOpenRef.current = false;
+    };
+    return () => {
+      delete window.scheduleAppUpdateCheck;
+      delete window.checkAppUpdateManual;
+      delete window.markAppUpdateSessionOpen;
+    };
+  }, [scheduleAppUpdateCheck]);
 
   // 全局登录弹窗显示方法
   React.useEffect(() => {
@@ -307,14 +363,17 @@ function App() {
   React.useEffect(() => {
     // 获取应用版本
     if (window.electronAPI && typeof window.electronAPI.getAppVersion === 'function') {
-      window.electronAPI.getAppVersion().then(version => {
-        setVersion(version);
+      window.electronAPI.getAppVersion().then(v => {
+        setVersion(v);
+        versionNameRef.current = v;
       }).catch(err => {
         console.log('获取应用版本失败:', err);
         setVersion('开发版本');
+        versionNameRef.current = '开发版本';
       });
     } else {
       setVersion('开发版本');
+      versionNameRef.current = '开发版本';
     }
     
     // 获取平台信息
@@ -378,35 +437,21 @@ function App() {
     console.log('当前路径:', window.location.href);
   }, []);
 
-  // 当 versionCode 和 platform 都获取到后，检查更新（应用启动后0.5-1.5分钟内）
-  React.useEffect(() => {
-    if (versionCode && platform) {
-        // 以“应用启动时刻”为基准，在 30~90 秒窗口内随机选择一次检测时间
-        const minSinceLaunchMs = 30 * 1000; // 0.5 分钟
-        const maxSinceLaunchMs = 90 * 1000; // 1.5 分钟
-        const targetSinceLaunchMs =
-          Math.floor(Math.random() * (maxSinceLaunchMs - minSinceLaunchMs + 1)) + minSinceLaunchMs;
-        const elapsedSinceLaunchMs = Date.now() - appLaunchTimestampRef.current;
-        const remainingDelayMs = Math.max(targetSinceLaunchMs - elapsedSinceLaunchMs, 0);
-        const delaySeconds = Math.round(remainingDelayMs / 1000);
-
-        const timer = setTimeout(() => {
-        console.log(`应用启动后 ${Math.round((Date.now() - appLaunchTimestampRef.current) / 1000)} 秒，开始检查更新`);
-          handleCheckUpdate(versionCode, platform);
-      }, remainingDelayMs);
-
-        console.log('更新检测已计划：', {
-          targetSinceLaunchSeconds: Math.round(targetSinceLaunchMs / 1000),
-          elapsedSinceLaunchSeconds: Math.round(elapsedSinceLaunchMs / 1000),
-          remainingDelaySeconds: delaySeconds
-        });
-        
-        return () => clearTimeout(timer);
-    }
-  }, [versionCode, platform, handleCheckUpdate]);
-
   versionCodeRef.current = versionCode;
   platformRef.current = platform;
+  if (version) versionNameRef.current = version;
+
+  // 从后台回到前台：视为一次新的「打开」，允许下次进首页再检测
+  React.useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkedThisOpenRef.current = false;
+        console.log('应用回到前台，重置更新检测会话标记');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   // 用户本次登录成功后 10 秒再检查一次；启动时已有登录态不算登录
   React.useEffect(() => {
@@ -419,14 +464,8 @@ function App() {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           timer = null;
-          const code = versionCodeRef.current;
-          const currentPlatform = platformRef.current;
-          if (!code || !currentPlatform) {
-            console.log('登录后检查更新：版本信息不完整，跳过');
-            return;
-          }
           console.log('用户登录 10 秒后，开始检查更新');
-          handleCheckUpdate(code, currentPlatform);
+          scheduleAppUpdateCheck({ force: true });
         }, 10 * 1000);
       } else if (!isAuthenticated && timer) {
         clearTimeout(timer);
@@ -439,17 +478,21 @@ function App() {
       unsubscribe();
       if (timer) clearTimeout(timer);
     };
-  }, [handleCheckUpdate]);
+  }, [scheduleAppUpdateCheck]);
 
-  // 下载完成后，根据强制/非强制更新显示不同的弹窗
+  // 自动检测：下完再弹；手动检测由检测结果打开，勿在 idle 时强制重开（否则取消无效）
   React.useEffect(() => {
-    if (downloadState === 'completed' && updateInfo) {
+    if (!updateInfo) return;
+    if (updateFlow === 'manual') {
+      if (downloadState === 'completed' || downloadState === 'error') {
+        setShowUpdateDialog(true);
+      }
+      return;
+    }
+    if (downloadState === 'completed') {
       console.log('下载完成，准备显示更新提示', { isForce: isForceUpdate });
-      // 🔧 下载完成后才显示弹窗（无论强制还是非强制更新）
       setShowUpdateDialog(true);
-    } else if (downloadState === 'error' && updateInfo) {
-      // 🔧 下载失败时，只有强制更新才显示弹窗让用户重试
-      // 非强制更新下载失败时不显示，避免影响用户体验
+    } else if (downloadState === 'error') {
       if (isForceUpdate) {
         console.log('强制更新下载失败，显示错误提示');
         setShowUpdateDialog(true);
@@ -458,29 +501,37 @@ function App() {
         setShowUpdateDialog(false);
       }
     } else if (downloadState === 'downloading') {
-      // 🔧 下载过程中确保不显示弹窗
       setShowUpdateDialog(false);
     }
-  }, [downloadState, updateInfo, isForceUpdate]);
+  }, [downloadState, updateInfo, isForceUpdate, updateFlow]);
 
-  // 处理下载更新（现在由 UpdateDialog 组件内部处理）
+  // 手动弹窗内点「立即下载」：下载中保持弹窗，展示进度
   const handleDownload = React.useCallback(() => {
-    // 下载逻辑已移至 UpdateDialog 组件内部
-    // 这个函数保留用于向后兼容，但实际下载由组件内部处理
-    console.log('handleDownload 被调用，但下载逻辑已移至 UpdateDialog 组件');
-  }, []);
+    if (!updateInfo?.download_url) return;
+    const url = new URL(updateInfo.download_url);
+    const fileName = url.pathname.split('/').pop() || `update-${updateInfo.version_name || Date.now()}.exe`;
+    handleBackgroundDownload(updateInfo.download_url, fileName, {
+      keepDialogVisible: updateFlow === 'manual',
+    });
+  }, [updateInfo, handleBackgroundDownload, updateFlow]);
 
-  // 处理关闭更新对话框
+  // 非强制：可取消 / 稍后安装；关闭后清状态，避免 effect 再次弹开
   const handleCloseUpdateDialog = React.useCallback(() => {
     if (isForceUpdate) {
-      // 强制更新不允许关闭
       console.log('强制更新，不允许关闭对话框');
       return;
     }
     console.log('关闭更新对话框');
     setShowUpdateDialog(false);
-    // 非强制更新关闭后，可以选择清除更新信息（可选）
-    // setUpdateInfo(null);
+    setUpdateInfo(null);
+    setDownloadedFilePath(null);
+    setDownloadProgress(0);
+    setDownloadedBytes(0);
+    setTotalBytes(0);
+    setDownloadSpeed(0);
+    setDownloadErrorMessage(null);
+    setDownloadState('idle');
+    setUpdateFlow('auto');
   }, [isForceUpdate]);
 
   // 调试：打印当前状态
@@ -529,7 +580,9 @@ function App() {
                 if (updateInfo?.download_url) {
                   const url = new URL(updateInfo.download_url);
                   const fileName = url.pathname.split('/').pop() || `update-${updateInfo.version_name || Date.now()}.exe`;
-                  handleBackgroundDownload(updateInfo.download_url, fileName);
+                  handleBackgroundDownload(updateInfo.download_url, fileName, {
+                    keepDialogVisible: updateFlow === 'manual',
+                  });
                 }
               }}
             />

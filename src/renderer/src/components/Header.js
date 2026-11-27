@@ -1,8 +1,9 @@
 // components/Header.js
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { logoutUser, fetchCurrentUser } from '../store/authSlice';
+import { getMessageUnreadCount } from '../api/user';
 import { processAvatarUrl } from '../config/apiConfig';
 import PlatformIcon from './PlatformIcon';
 
@@ -14,7 +15,45 @@ const Header = () => {
   const { currentCategory } = useSelector(state => state.video || {});
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
   const dropdownRef = useRef(null);
+
+  const refreshUnreadCount = useCallback(async () => {
+    if (!isAuthenticated) {
+      setUnreadCount(0);
+      return;
+    }
+    try {
+      const response = await getMessageUnreadCount();
+      const resData = response?.data || {};
+      if (resData.code === 0) {
+        setUnreadCount(Number(resData.data?.unread_count) || 0);
+      }
+    } catch (_) {
+      // 红点失败不打扰用户
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    refreshUnreadCount();
+  }, [refreshUnreadCount, location.pathname]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshUnreadCount();
+      }
+    };
+    const onUpdated = () => refreshUnreadCount();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('wtv-messages-updated', onUpdated);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('wtv-messages-updated', onUpdated);
+    };
+  }, [isAuthenticated, refreshUnreadCount]);
 
   const handleLogout = () => {
     dispatch(logoutUser()).then(() => {
@@ -189,6 +228,14 @@ const Header = () => {
                 {isMenuOpen && (
                   <div className="user-dropdown-menu">
                     <Link to="/profile" onClick={toggleMenu}>个人中心</Link>
+                    <Link to="/messages" onClick={toggleMenu} className="header-messages-link">
+                      系统消息
+                      {unreadCount > 0 ? (
+                        <span className="header-unread-badge">
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </span>
+                      ) : null}
+                    </Link>
                     <Link to="/favorites" onClick={toggleMenu}>我的收藏</Link>
                     <Link to="/play-history" onClick={toggleMenu}>播放记录</Link>
                     <button onClick={() => { handleLogout(); toggleMenu(); }}>退出登录</button>

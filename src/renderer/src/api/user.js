@@ -91,3 +91,23 @@ export const toggleFavorite = (videoId) => {
   // 使用查询参数方式（更符合RESTful风格）
   return apiClient.post(`/user/favorites?video_id=${videoId}`);
 };
+
+// 站内信未读数
+export const getMessageUnreadCount = () => {
+  return apiClient.get('/user/messages/unread-count');
+};
+
+// 站内信列表
+export const getMessages = (params = {}) => {
+  return apiClient.get('/user/messages', { params });
+};
+
+// 标记单条已读
+export const markMessageRead = (id) => {
+  return apiClient.post(`/user/messages/${id}/read`);
+};
+
+// 标记全部已读
+export const markAllMessagesRead = () => {
+  return apiClient.post('/user/messages/read-all');
+};

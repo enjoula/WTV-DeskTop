@@ -4,9 +4,9 @@
   "workspaces": [
     "src/renderer"
   ],
-  "version": "1.6.0",
-  "versionCode": 160,
-  "buildDate": "20261124",
+  "version": "1.5.8",
+  "versionCode": 158,
+  "buildDate": "20261127",
   "description": "看视频 - WTV Desktop Application",
   "main": "src/main/main.js",
   "scripts": {
