@@ -91,18 +91,8 @@ const Messages = () => {
   return (
     <div className="messages-page">
       <div className="messages-header">
-        <div>
-          <h1 className="messages-title">系统消息</h1>
-          <p className="messages-subtitle">反馈与搜索问题的处理通知</p>
-        </div>
+        <h1 className="messages-title">系统消息</h1>
         <div className="messages-actions">
-          <button
-            type="button"
-            className="messages-secondary-btn"
-            onClick={() => navigate('/profile')}
-          >
-            返回个人中心
-          </button>
           <button
             type="button"
             className="messages-primary-btn"

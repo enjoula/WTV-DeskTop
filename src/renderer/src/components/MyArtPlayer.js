@@ -221,6 +221,7 @@ const MyArtPlayer = forwardRef(({
   onTimeUpdate,
   onVolumeChange,
   onRateChange,
+  onSeekingStart,
   onSeek,
   className = '',
   style = {},
@@ -263,9 +264,12 @@ const MyArtPlayer = forwardRef(({
   const onTimeUpdateRef = useRef(onTimeUpdate);
   const onVolumeChangeRef = useRef(onVolumeChange);
   const onRateChangeRef = useRef(onRateChange);
+  const onSeekingStartRef = useRef(onSeekingStart);
   const onSeekRef = useRef(onSeek);
   /** 合并 ArtPlayer ended 与 <video ended>，并防抖，避免连播逻辑不触发或触发两次 */
   const lastPlaybackEndedAtRef = useRef(0);
+  // 用户拖动进度条的目标时间：seek 失败/HLS 恢复时 currentTime 可能掉回 0，用此值保住位点
+  const intendedSeekTimeRef = useRef(null);
 
   useEffect(() => {
     autoNextEpisodeRef.current = autoNextEpisode;
@@ -364,6 +368,10 @@ const MyArtPlayer = forwardRef(({
   }, [onRateChange]);
 
   useEffect(() => {
+    onSeekingStartRef.current = onSeekingStart;
+  }, [onSeekingStart]);
+
+  useEffect(() => {
     onSeekRef.current = onSeek;
   }, [onSeek]);
 
@@ -394,6 +402,10 @@ const MyArtPlayer = forwardRef(({
       if (artInstanceRef.current) artInstanceRef.current.pause();
     },
     seek: (seconds) => {
+      const t = Number(seconds);
+      if (!Number.isNaN(t) && t >= 0) {
+        intendedSeekTimeRef.current = t;
+      }
       if (artInstanceRef.current) artInstanceRef.current.seek = seconds;
     },
     getCurrentTime: () => {
@@ -487,6 +499,10 @@ const MyArtPlayer = forwardRef(({
     hlsInstanceRef.current = null;
 
     lastPlaybackEndedAtRef.current = 0;
+    // 新源起播：若无重建续播点，清掉旧的拖动目标，避免串到下一集
+    if (pendingResumeRef.current == null) {
+      intendedSeekTimeRef.current = null;
+    }
 
     const emitPlaybackEnded = (source) => {
       const now = Date.now();
@@ -602,6 +618,28 @@ const MyArtPlayer = forwardRef(({
               };
             };
 
+            // seek 失败后 currentTime 可能掉回 0；恢复拉流时优先用用户拖动目标
+            const getRecoverTime = () => {
+              const intended = intendedSeekTimeRef.current;
+              const current = video?.currentTime || 0;
+              if (typeof intended === 'number' && intended > 0.5) {
+                if (current <= 1 || Math.abs(current - intended) > 1.5) {
+                  return intended;
+                }
+              }
+              return current;
+            };
+
+            const startLoadAtRecoverTime = (instance) => {
+              const t = getRecoverTime();
+              if (t > 1) {
+                try { video.currentTime = t; } catch (_) { /* ignore */ }
+                instance.startLoad(Math.max(0, t - 0.3));
+              } else {
+                instance.startLoad();
+              }
+            };
+
             const bindHlsEvents = (instance) => {
               let qualityLocked = false;
               const lockHighestOnceReady = () => {
@@ -670,13 +708,16 @@ const MyArtPlayer = forwardRef(({
                     fatalNetRetries += 1;
                     if (fatalNetRetries <= 3) {
                       console.warn('WTV HLS fatal network → startLoad', fatalNetRetries, data.details);
-                      try { instance.startLoad(); } catch (_) { /* ignore */ }
+                      try { startLoadAtRecoverTime(instance); } catch (_) { /* ignore */ }
                     } else if (fatalNetRetries <= 5) {
                       console.warn('WTV HLS fatal network → reloadSource', fatalNetRetries);
                       try {
-                        const t = video.currentTime || 0;
+                        const t = getRecoverTime();
                         instance.loadSource(src);
                         instance.startLoad(t > 1 ? t - 0.3 : -1);
+                        if (t > 1) {
+                          try { video.currentTime = t; } catch (_) { /* ignore */ }
+                        }
                       } catch (_) { /* ignore */ }
                     } else {
                       // 旧逻辑这里 destroy 后不再拉流，必须重启 App；改为硬恢复重建实例
@@ -707,14 +748,14 @@ const MyArtPlayer = forwardRef(({
                 instance.stopLoad();
               } catch (_) { /* ignore */ }
               try {
-                instance.startLoad();
+                startLoadAtRecoverTime(instance);
               } catch (_) { /* ignore */ }
               if (withRateGate) {
                 try { rateGateControllerRef.current?.onStall?.(); } catch (_) { /* ignore */ }
               }
             };
 
-            // 硬恢复：销毁并重建 HLS（保留当前进度）。解决「无拉流、只有重启 App 才好」的卡死态
+            // 硬恢复：销毁并重建 HLS（保留当前/拖动目标进度）。解决「无拉流、只有重启 App 才好」的卡死态
             const hardRecover = (reason) => {
               if (recovering) return;
               if (hlsInstanceRef.current && hls && hlsInstanceRef.current !== hls) return;
@@ -728,7 +769,7 @@ const MyArtPlayer = forwardRef(({
                 return;
               }
               recovering = true;
-              const resumeAt = Math.max(0, (video.currentTime || 0) - 0.5);
+              const resumeAt = Math.max(0, getRecoverTime() - 0.5);
               const shouldPlay = !video.paused && isPlayingRef.current;
               console.warn('WTV HLS hardRecover', { reason, resumeAt, hardRecoverCount });
 
@@ -824,8 +865,12 @@ const MyArtPlayer = forwardRef(({
                   if (frozenFor >= 4000) {
                     console.warn('WTV HLS freeze → reloadSource', { frozenFor, noFragFor, ahead });
                     try {
+                      const recoverT = getRecoverTime();
                       hls.loadSource(src);
-                      hls.startLoad(t > 1 ? t - 0.3 : -1);
+                      hls.startLoad(recoverT > 1 ? recoverT - 0.3 : -1);
+                      if (recoverT > 1) {
+                        try { video.currentTime = recoverT; } catch (_) { /* ignore */ }
+                      }
                     } catch (_) {
                       softRecover(hls, false);
                     }
@@ -1084,6 +1129,7 @@ const MyArtPlayer = forwardRef(({
         if (pendingResumeRef.current !== null) {
           const t = pendingResumeRef.current;
           pendingResumeRef.current = null;
+          if (t > 0) intendedSeekTimeRef.current = t;
           art.video.addEventListener('canplay', function seekOnce() {
             if (t > 0) art.seek = t;
             art.video.removeEventListener('canplay', seekOnce);
@@ -1171,11 +1217,24 @@ const MyArtPlayer = forwardRef(({
           }
         };
 
+        const handleSeeking = () => {
+          const t = art.video.currentTime;
+          if (typeof t === 'number' && !Number.isNaN(t) && t >= 0) {
+            intendedSeekTimeRef.current = t;
+          }
+          if (onSeekingStartRef.current) onSeekingStartRef.current(t);
+        };
+
         const handleSeeked = () => {
-          if (onSeekRef.current) onSeekRef.current(art.video.currentTime);
+          const t = art.video.currentTime;
+          if (typeof t === 'number' && !Number.isNaN(t) && t >= 0) {
+            intendedSeekTimeRef.current = t;
+          }
+          if (onSeekRef.current) onSeekRef.current(t);
         };
 
         const handleVideoEnded = () => {
+          intendedSeekTimeRef.current = null;
           emitPlaybackEnded('video');
         };
 
@@ -1183,6 +1242,7 @@ const MyArtPlayer = forwardRef(({
         art.video.addEventListener('progress', handleProgress);
         art.video.addEventListener('volumechange', handleVolumeChange);
         art.video.addEventListener('ratechange', handleRateChange);
+        art.video.addEventListener('seeking', handleSeeking);
         art.video.addEventListener('seeked', handleSeeked);
         art.video.addEventListener('ended', handleVideoEnded);
 
@@ -1191,6 +1251,7 @@ const MyArtPlayer = forwardRef(({
           progress: handleProgress,
           volumechange: handleVolumeChange,
           ratechange: handleRateChange,
+          seeking: handleSeeking,
           seeked: handleSeeked,
           ended: handleVideoEnded,
         };

@@ -1144,6 +1144,13 @@ html.wtv-popup-window .main-content {
   margin: 0;
 }
 
+.user-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+}
+
 .user-avatar {
   width: 40px;
   height: 40px;
@@ -1155,6 +1162,20 @@ html.wtv-popup-window .main-content {
   overflow: hidden;
   flex-shrink: 0;
   border: none;
+}
+
+.header-avatar-unread-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ef4444;
+  border: 2px solid rgba(40, 44, 52, 0.98);
+  box-sizing: content-box;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .user-avatar img {
@@ -6738,23 +6759,17 @@ video:focus-visible {
 
 .messages-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 24px;
 }
 
 .messages-title {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 28px;
   font-weight: 700;
   color: #1f2937;
-}
-
-.messages-subtitle {
-  margin: 0;
-  color: #6b7280;
-  font-size: 14px;
 }
 
 .messages-actions {
@@ -6830,7 +6845,7 @@ video:focus-visible {
 }
 
 .messages-item.is-unread .messages-item-dot {
-  background: #474df9;
+  background: #ef4444;
 }
 
 .messages-item-main {

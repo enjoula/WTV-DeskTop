@@ -1893,6 +1893,45 @@ const VideoDetail = () => {
     });
   };
 
+  // 错误/超时重试：若用户已拖过进度条，从拖动位置恢复，避免又从头开始
+  const retryCurrentPlayback = () => {
+    setVideoLoadError(null);
+    setVideoLoadTimeout(false);
+    errorRetryRef.current = 0;
+    if (videoLoadTimeoutRef.current) {
+      clearTimeout(videoLoadTimeoutRef.current);
+      videoLoadTimeoutRef.current = null;
+    }
+    if (formatErrorRetryTimerRef.current) {
+      clearTimeout(formatErrorRetryTimerRef.current);
+      formatErrorRetryTimerRef.current = null;
+    }
+
+    const seekTarget = (() => {
+      const fromResume = resumeTimeRef.current;
+      if (typeof fromResume === 'number' && fromResume > 1) return fromResume;
+      const fromSaved = lastSavedProgressRef.current;
+      if (typeof fromSaved === 'number' && fromSaved > 1) return fromSaved;
+      return null;
+    })();
+
+    const apiType = mapVideoType(videoInfo?.type || currentCategory || 'tv');
+    const movieLike = apiType === 'movie' || apiType === 'movies';
+
+    if (movieLike) {
+      handleMoviePlay({ resumeAt: seekTarget });
+      return;
+    }
+
+    const episodeNumber = selectedEpisode || 1;
+    if (seekTarget != null) {
+      console.log('🔁 重试播放：恢复到拖动/续播位置', seekTarget);
+      handlePlayFromTime(episodeNumber, seekTarget);
+      return;
+    }
+    handlePlay(episodeNumber);
+  };
+
   // 处理播放进度变化（当前已移除快进配置逻辑，仅保存进度）
   // 使用 useRef 来限制警告日志的频率
   const lastProgressWarningTimeRef = useRef(0);
@@ -2353,7 +2392,8 @@ const VideoDetail = () => {
   }, [autoNextEpisode]);
 
   // 处理电影播放（点击海报播放按钮）
-  const handleMoviePlay = async () => {
+  const handleMoviePlay = async (options = {}) => {
+    const { resumeAt = null } = options;
     const canPlay = await promptLoginBeforePlayback();
     if (!canPlay) {
       return;
@@ -2437,7 +2477,11 @@ const VideoDetail = () => {
     }
     
     // 如果有续播记录，存储续播时间到 ref，等待播放器准备好后设置
-    if (playHistory && playHistory.episode === null && playHistory.progress > 5) {
+    if (typeof resumeAt === 'number' && resumeAt > 1) {
+      // 错误重试：恢复到拖动位置
+      resumeTimeRef.current = resumeAt;
+      console.log('✅ 电影重试恢复到拖动位置:', resumeAt);
+    } else if (playHistory && playHistory.episode === null && playHistory.progress > 5) {
       resumeTimeRef.current = playHistory.progress;
       console.log('✅ 设置电影续播时间到 ref:', playHistory.progress);
       
@@ -4143,13 +4187,7 @@ const VideoDetail = () => {
         <div className="video-detail-player-overlay">
           <div className="error-container">
             <div className="error-message">播放错误: {errorMessage}</div>
-            <button className="control-button" onClick={() => {
-              if (isMovieType) {
-                handleMoviePlay();
-              } else {
-                handlePlay(selectedEpisode || 1);
-              }
-            }}>
+            <button className="control-button" onClick={retryCurrentPlayback}>
               重试
                 </button>
             </div>
@@ -4166,13 +4204,7 @@ const VideoDetail = () => {
             <div className="error-detail" style={{ fontSize: '12px', color: '#999', marginTop: '5px' }}>
               类型: {type}, ID: {id}
             </div>
-            <button className="control-button" onClick={() => {
-              if (isMovieType) {
-                handleMoviePlay();
-              } else {
-                handlePlay(selectedEpisode || 1);
-              }
-            }}>
+            <button className="control-button" onClick={retryCurrentPlayback}>
               重新获取
                 </button>
             </div>
@@ -4206,26 +4238,7 @@ const VideoDetail = () => {
                 提示：HLS视频流加载可能需要更长时间，请确保网络连接稳定
               </div>
             )}
-            <button className="control-button" onClick={() => {
-              setVideoLoadError(null);
-              setVideoLoadTimeout(false);
-              errorRetryRef.current = 0; // 重置错误重试计数
-              // 清除超时定时器
-              if (videoLoadTimeoutRef.current) {
-                clearTimeout(videoLoadTimeoutRef.current);
-                videoLoadTimeoutRef.current = null;
-              }
-              // 清除格式错误重试定时器
-              if (formatErrorRetryTimerRef.current) {
-                clearTimeout(formatErrorRetryTimerRef.current);
-                formatErrorRetryTimerRef.current = null;
-              }
-              if (isMovieType) {
-                handleMoviePlay();
-              } else {
-                handlePlay(selectedEpisode || 1);
-              }
-            }}>
+            <button className="control-button" onClick={retryCurrentPlayback}>
               重试
             </button>
           </div>
@@ -4272,6 +4285,29 @@ const VideoDetail = () => {
                 setMuted(newMuted);
                 updatePlayerSetting('volume', newVolume);
                 updatePlayerSetting('muted', newMuted);
+              }
+            }}
+            onSeekingStart={(seekTime) => {
+              isSeekingRef.current = true;
+              controller.startSeeking();
+              seekProtectionEndTimeRef.current = Date.now() + 2500;
+              if (typeof seekTime === 'number' && !Number.isNaN(seekTime) && seekTime > 0) {
+                resumeTimeRef.current = seekTime;
+              }
+            }}
+            onSeek={(seekTime) => {
+              isSeekingRef.current = false;
+              controller.endSeeking();
+              seekProtectionEndTimeRef.current = Date.now() + 1200;
+              if (typeof seekTime === 'number' && !Number.isNaN(seekTime) && seekTime >= 0) {
+                resumeTimeRef.current = seekTime;
+                lastSavedProgressRef.current = seekTime;
+              }
+              // 非用户暂停时保持播放意图，避免 seek 加载失败后状态被当成暂停从头播
+              if (!userPausedRef.current) {
+                controller.state.isPlaying = true;
+                isPlayingRef.current = true;
+                setIsPlaying(true);
               }
             }}
             onRateChange={(newRate) => {
@@ -4713,11 +4749,20 @@ const VideoDetail = () => {
                     // 监听 stalled 事件（视频加载停滞）
                     const onStalled = () => {
                       console.warn('视频加载停滞');
-                      // 如果是 HLS 视频，尝试恢复
+                      // 如果是 HLS 视频，尝试恢复（带上当前/拖动目标时间，避免掉回开头）
                       if (videoElement.hls && playUrl.url?.includes('m3u8')) {
                         console.log('HLS 视频加载停滞，尝试恢复...');
                         try {
-                          videoElement.hls.startLoad();
+                          const intended = resumeTimeRef.current;
+                          const t = (typeof intended === 'number' && intended > 1)
+                            ? intended
+                            : (videoElement.currentTime || 0);
+                          if (t > 1) {
+                            try { videoElement.currentTime = t; } catch (_) { /* ignore */ }
+                            videoElement.hls.startLoad(Math.max(0, t - 0.3));
+                          } else {
+                            videoElement.hls.startLoad();
+                          }
                         } catch (err) {
                           console.error('HLS 恢复失败:', err);
                         }
@@ -4737,7 +4782,16 @@ const VideoDetail = () => {
                             console.log('HLS 视频错误，尝试恢复...');
                             try {
                               if (errorCode === 2) {
-                                videoElement.hls.startLoad();
+                                const intended = resumeTimeRef.current;
+                                const t = (typeof intended === 'number' && intended > 1)
+                                  ? intended
+                                  : (videoElement.currentTime || 0);
+                                if (t > 1) {
+                                  try { videoElement.currentTime = t; } catch (_) { /* ignore */ }
+                                  videoElement.hls.startLoad(Math.max(0, t - 0.3));
+                                } else {
+                                  videoElement.hls.startLoad();
+                                }
                               } else if (errorCode === 3) {
                                 videoElement.hls.recoverMediaError();
                               }
@@ -5137,27 +5191,32 @@ const VideoDetail = () => {
               setVideoLoadTimeout(false);
               
               // 立即创建播放记录（即使进度和时长为0）
+              // 若用户已拖到某进度 / 续播目标已设，不要用 0 覆盖
               if (videoInfo) {
                 const videoId = videoInfo?.videoid || videoInfo?.vod_id || id;
                 const videoType = currentCategory || videoInfo.type || (selectedEpisode ? 'tv' : 'movie');
                 const isMovie = videoType === 'movies' || videoType === 'movie';
                 const episode = isMovie ? null : selectedEpisode;
+                const seedProgress = (typeof resumeTimeRef.current === 'number' && resumeTimeRef.current > 0)
+                  ? resumeTimeRef.current
+                  : ((typeof lastSavedProgressRef.current === 'number' && lastSavedProgressRef.current > 0)
+                    ? lastSavedProgressRef.current
+                    : 0);
                 
                 console.log('📝 onStart: 立即创建播放记录:', {
                   id: videoId,
                   episode,
-                  progress: 0,
+                  progress: seedProgress,
                   duration: 0,
                   title: videoInfo.title || videoInfo.name || '未知视频',
                   cover: videoInfo.cover_url || videoInfo.pic || '',
                   videoType
                 });
                 
-                // 立即创建记录，即使进度和时长都是0
                 updatePlayProgress(
                   videoId,
                   episode,
-                  0, // 初始进度为0
+                  seedProgress,
                   0, // 初始时长为0（会在后续更新）
                   videoInfo.title || videoInfo.name || '未知视频',
                   videoInfo.cover_url || videoInfo.pic || '',

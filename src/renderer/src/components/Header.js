@@ -49,9 +49,12 @@ const Header = () => {
     const onUpdated = () => refreshUnreadCount();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('wtv-messages-updated', onUpdated);
+    // 登录后定时刷新，避免在线收到新消息时红点不更新
+    const timer = window.setInterval(refreshUnreadCount, 45000);
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('wtv-messages-updated', onUpdated);
+      window.clearInterval(timer);
     };
   }, [isAuthenticated, refreshUnreadCount]);
 
@@ -62,7 +65,11 @@ const Header = () => {
   };
 
   const toggleMenu = () => {
-    setIsMenuOpen(!isMenuOpen);
+    const next = !isMenuOpen;
+    setIsMenuOpen(next);
+    if (next) {
+      refreshUnreadCount();
+    }
   };
 
   // 应用启动时，如果用户已登录但没有用户信息，自动获取用户信息
@@ -199,26 +206,31 @@ const Header = () => {
               <div className="user-dropdown" ref={dropdownRef}>
                 <button className="user-dropdown-toggle" onClick={toggleMenu}>
                   <div className="user-toggle-content">
-                    <div className="user-avatar">
-                      {(user?.avatar_url || user?.avatar) && !avatarError ? (
-                        <img
-                          src={processAvatarUrl(user.avatar_url || user.avatar)}
-                          alt={user?.username || '用户头像'}
-                          onError={(e) => {
-                            console.error('Header头像加载失败:', user.avatar_url || user.avatar);
-                            console.error('处理后的URL:', processAvatarUrl(user.avatar_url || user.avatar));
-                            setAvatarError(true);
-                          }}
-                          onLoad={() => {
-                            console.log('Header头像加载成功:', processAvatarUrl(user.avatar_url || user.avatar));
-                          }}
-                          crossOrigin="anonymous"
-                        />
-                      ) : (
-                        <span>
-                          {(user?.username || '用')[0]}
-                        </span>
-                      )}
+                    <div className="user-avatar-wrap">
+                      <div className="user-avatar">
+                        {(user?.avatar_url || user?.avatar) && !avatarError ? (
+                          <img
+                            src={processAvatarUrl(user.avatar_url || user.avatar)}
+                            alt={user?.username || '用户头像'}
+                            onError={(e) => {
+                              console.error('Header头像加载失败:', user.avatar_url || user.avatar);
+                              console.error('处理后的URL:', processAvatarUrl(user.avatar_url || user.avatar));
+                              setAvatarError(true);
+                            }}
+                            onLoad={() => {
+                              console.log('Header头像加载成功:', processAvatarUrl(user.avatar_url || user.avatar));
+                            }}
+                            crossOrigin="anonymous"
+                          />
+                        ) : (
+                          <span>
+                            {(user?.username || '用')[0]}
+                          </span>
+                        )}
+                      </div>
+                      {unreadCount > 0 ? (
+                        <span className="header-avatar-unread-dot" aria-label={`未读消息 ${unreadCount} 条`} />
+                      ) : null}
                     </div>
                     <span className="user-name">
                       {user?.username || '用户'}
