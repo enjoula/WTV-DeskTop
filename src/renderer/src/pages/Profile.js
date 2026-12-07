@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { fetchCurrentUser, logoutUser } from '../store/authSlice';
-import { updateProfile, updateAvatar, getMessageUnreadCount } from '../api/user';
+import { updateProfile, updateAvatar } from '../api/user';
 import { showCenterTip } from '../utils/tips';
 import PasswordDialog from '../components/PasswordDialog';
 import { processAvatarUrl } from '../config/apiConfig';
@@ -17,28 +17,11 @@ const Profile = () => {
   const [avatarUrl, setAvatarUrl] = useState(null);
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
     // 获取当前用户信息
     dispatch(fetchCurrentUser());
   }, [dispatch]);
-
-  useEffect(() => {
-    let cancelled = false;
-    getMessageUnreadCount()
-      .then((response) => {
-        if (cancelled) return;
-        const resData = response?.data || {};
-        if (resData.code === 0) {
-          setUnreadCount(Number(resData.data?.unread_count) || 0);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     // 展示用版本号：仅 x.y.z，不含打包日期
@@ -277,37 +260,6 @@ const Profile = () => {
           </div>
               </div>
               
-        <div className="profile-card profile-card-messages">
-          <div className="info-section-modern">
-            <div className="info-section-header">
-              <div className="info-section-icon">📨</div>
-              <h2>系统消息</h2>
-            </div>
-            <div className="info-items-modern">
-              <div className="info-item-modern">
-                <div className="info-item-label">
-                  <span className="info-icon">🔔</span>
-                  <span>处理通知</span>
-                  {unreadCount > 0 ? (
-                    <span className="profile-unread-badge">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="info-item-value">
-                  <button
-                    type="button"
-                    className="btn-primary-modern"
-                    onClick={() => navigate('/messages')}
-                  >
-                    {unreadCount > 0 ? '查看未读' : '进入消息'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
         <div className="profile-card profile-card-security">
           <div className="info-section-modern">
             <div className="info-section-header">

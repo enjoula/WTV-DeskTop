@@ -79,4 +79,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.send('popup-ready');
     } catch (_) { /* ignore */ }
   },
+  /** HLS 分片磁盘缓存（主进程 userData/hls-segment-cache，约 2GB LRU） */
+  hlsCacheHas: (url) => ipcRenderer.invoke('hls-cache-has', url),
+  hlsCacheRead: (url) => ipcRenderer.invoke('hls-cache-read', url),
+  hlsCachePut: (url, data) => ipcRenderer.invoke('hls-cache-put', url, data),
+  hlsCacheFetch: (url) => ipcRenderer.invoke('hls-cache-fetch', url),
+  hlsCacheRemove: (url) => ipcRenderer.invoke('hls-cache-remove', url),
+  hlsCacheClear: () => ipcRenderer.invoke('hls-cache-clear'),
 });

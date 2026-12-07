@@ -33,6 +33,10 @@ import {
   formatDownloadBytes,
   formatDownloadSpeed,
 } from '../utils/videoDownload';
+import {
+  cancelHlsStartupPrefetch,
+  prefetchHlsStartup,
+} from '../utils/hlsStartupPrefetcher';
 
 /** 播放/连播调试：控制台搜 WTV_PLAY_LOG；主进程终端也会打印（需 Electron + preload） */
 function wtvPlayLog(tag, payload) {
@@ -1363,6 +1367,24 @@ const VideoDetail = () => {
     }
   }, [playUrl.url]);
 
+  // 对齐 Android：详情页拿到 play_url 后立刻起播预取（过滤广告 → 最高码率 → 前 4 片）
+  useEffect(() => {
+    const url = playUrl?.url;
+    if (!url || playUrl.loading || playUrl.error) return undefined;
+    if (!String(url).toLowerCase().includes('m3u8')) return undefined;
+    const skipUntilSec =
+      typeof resumeTimeRef.current === 'number' && resumeTimeRef.current > 0
+        ? resumeTimeRef.current
+        : 0;
+    prefetchHlsStartup(url, { skipUntilSec });
+    return undefined;
+  }, [playUrl.url, playUrl.loading, playUrl.error]);
+
+  // 离开详情页时清掉预取任务与内存分片
+  useEffect(() => () => {
+    cancelHlsStartupPrefetch();
+  }, []);
+
   // 组件卸载时清理超时定时器和事件监听器
   useEffect(() => {
     return () => {
@@ -1660,7 +1682,8 @@ const VideoDetail = () => {
     // 更新窗口标题（如果在新窗口中播放）
     updateVideoWindowTitle(episodeNumber);
     
-    // 切换集数前，清空旧的播放地址
+    // 切换集数前，清空旧的播放地址与 HLS 预取状态，避免旧源卡住新集
+    try { cancelHlsStartupPrefetch(); } catch (_) { /* ignore */ }
     dispatch(clearPlayUrl());
     
     // 重置错误状态
@@ -1868,6 +1891,8 @@ const VideoDetail = () => {
     
     // 根据API文档，episodes接口不包含播放地址，需要调用 /video/play 接口
     // 优先使用视频本身携带的 type，确保类型准确
+    try { cancelHlsStartupPrefetch(); } catch (_) { /* ignore */ }
+    dispatch(clearPlayUrl());
     const playParams = { 
       type: mapVideoType(videoInfo?.type || currentCategory || 'tv'),
       videoid: id, 
@@ -2106,6 +2131,10 @@ const VideoDetail = () => {
       if (shouldSave) {
         console.log('✅ 开始保存播放记录:', { id, episode, playedSeconds: validPlayedSeconds, videoType });
         lastSavedProgressRef.current = validPlayedSeconds;
+        // 同步更新续播位点，避免卡顿恢复仍钉在旧拖动点
+        if (validPlayedSeconds > 1) {
+          resumeTimeRef.current = validPlayedSeconds;
+        }
         lastSavedTimeRef.current = now;
         
         // 确保 finalDuration 是有效数字
@@ -2439,7 +2468,8 @@ const VideoDetail = () => {
     const videoId = videoInfo.videoid || videoInfo.vod_id || id;
     console.log('开始播放电影，videoId:', videoId);
     
-    // 播放前，清空旧的播放地址
+    // 播放前，清空旧的播放地址与 HLS 预取状态
+    try { cancelHlsStartupPrefetch(); } catch (_) { /* ignore */ }
     dispatch(clearPlayUrl());
     
     // 重置错误状态
@@ -4259,6 +4289,11 @@ const VideoDetail = () => {
             key={`player-${id}-${selectedEpisode || 'movie'}`}
             url={playUrl.url}
             videoId={id}
+            initialTime={
+              (typeof resumeTimeRef.current === 'number' && resumeTimeRef.current > 0)
+                ? resumeTimeRef.current
+                : 0
+            }
             playing={controller.canPlay()}
             volume={volume}
             muted={muted}
@@ -4749,14 +4784,25 @@ const VideoDetail = () => {
                     // 监听 stalled 事件（视频加载停滞）
                     const onStalled = () => {
                       console.warn('视频加载停滞');
-                      // 如果是 HLS 视频，尝试恢复（带上当前/拖动目标时间，避免掉回开头）
+                      // 如果是 HLS 视频，尝试恢复（仅在进度掉回开头时用拖动目标，避免跳回旧拖动点）
                       if (videoElement.hls && playUrl.url?.includes('m3u8')) {
                         console.log('HLS 视频加载停滞，尝试恢复...');
                         try {
+                          const current = videoElement.currentTime || 0;
                           const intended = resumeTimeRef.current;
-                          const t = (typeof intended === 'number' && intended > 1)
-                            ? intended
-                            : (videoElement.currentTime || 0);
+                          let t = current;
+                          if (current <= 1 && typeof intended === 'number' && intended > 1) {
+                            t = intended;
+                          } else if (
+                            typeof intended === 'number' &&
+                            intended > 1 &&
+                            current < intended - 1.5
+                          ) {
+                            t = intended;
+                          } else if (typeof intended === 'number' && current > intended + 1.5) {
+                            resumeTimeRef.current = current;
+                            t = current;
+                          }
                           if (t > 1) {
                             try { videoElement.currentTime = t; } catch (_) { /* ignore */ }
                             videoElement.hls.startLoad(Math.max(0, t - 0.3));
@@ -4782,10 +4828,21 @@ const VideoDetail = () => {
                             console.log('HLS 视频错误，尝试恢复...');
                             try {
                               if (errorCode === 2) {
+                                const current = videoElement.currentTime || 0;
                                 const intended = resumeTimeRef.current;
-                                const t = (typeof intended === 'number' && intended > 1)
-                                  ? intended
-                                  : (videoElement.currentTime || 0);
+                                let t = current;
+                                if (current <= 1 && typeof intended === 'number' && intended > 1) {
+                                  t = intended;
+                                } else if (
+                                  typeof intended === 'number' &&
+                                  intended > 1 &&
+                                  current < intended - 1.5
+                                ) {
+                                  t = intended;
+                                } else if (typeof intended === 'number' && current > intended + 1.5) {
+                                  resumeTimeRef.current = current;
+                                  t = current;
+                                }
                                 if (t > 1) {
                                   try { videoElement.currentTime = t; } catch (_) { /* ignore */ }
                                   videoElement.hls.startLoad(Math.max(0, t - 0.3));

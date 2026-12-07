@@ -10,11 +10,19 @@ const {
   cancelVideoDownload,
   showDownloadedFile,
 } = require('./videoDownload');
+const { registerIpc: registerHlsDiskCacheIpc } = require('./hlsDiskCache');
 
 console.log('📦 [主进程] main.js 正在加载...');
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (require('electron-squirrel-startup')) {
+  app.quit();
+}
+
+// Windows 再点桌面图标会再起一个进程；新进程抢不到已占用的 session/localStorage，
+// 主窗口就会表现为「未登录」。单实例锁把二次启动交回已有进程。
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
   app.quit();
 }
 
@@ -29,6 +37,8 @@ let currentVideoWindowTitle = '视频详情';
 let pngsucaiCookie = '';
 /** 点击「立即安装」后：先退出本进程，再延迟打开安装包；期间禁止 macOS activate 重建窗口 */
 let isInstallingUpdate = false;
+/** session / webRequest / cookie 定时器只初始化一次，避免主窗口重建时重复注册 */
+let sessionConfigured = false;
 
 function closeAllBrowserWindows() {
   BrowserWindow.getAllWindows().forEach((win) => {
@@ -215,7 +225,8 @@ const createWindow = () => {
   // "Session can only be received when app is ready"
   if (!app.isReady()) {
     app.whenReady().then(() => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      // 可能仍有播放/详情窗，只要主窗没了就重建
+      if (!mainWindow || mainWindow.isDestroyed()) {
         createWindow();
       }
     });
@@ -223,24 +234,32 @@ const createWindow = () => {
   }
 
   console.log('🏁 [主进程] createWindow 函数开始执行...');
-  // 初始获取一次 pngsucai 的 cookie
-  updatePngsucaiCookie();
-  
-  // 定期更新 pngsucai 的 cookie (每30分钟)
-  setInterval(updatePngsucaiCookie, 30 * 60 * 1000);
 
-  // 配置 session 以支持跨域图片请求
-  const ses = session.defaultSession;
-  
-  // 🔧 开发模式下清除缓存（在应用启动时）
-  if (!app.isPackaged && process.env.NODE_ENV !== 'production') {
-    ses.clearCache().then(() => {
-      console.log('开发模式：已清除缓存');
-    }).catch(err => {
-      console.error('清除缓存失败:', err);
-    });
+  // 已有主窗口时只聚焦，避免重复创建
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    return;
   }
-  
+
+  // session / 拦截器只初始化一次（主窗口关闭后仅留播放窗时，再开主窗不能重复注册）
+  if (!sessionConfigured) {
+    sessionConfigured = true;
+    updatePngsucaiCookie();
+    setInterval(updatePngsucaiCookie, 30 * 60 * 1000);
+
+    const ses = session.defaultSession;
+
+    // 开发模式只清 HTTP 缓存，不要 clearStorageData（会清掉 token，导致未登录）
+    if (!app.isPackaged && process.env.NODE_ENV !== 'production') {
+      ses.clearCache().then(() => {
+        console.log('开发模式：已清除缓存');
+      }).catch(err => {
+        console.error('清除缓存失败:', err);
+      });
+    }
+
   // 设置请求头，添加用户要求的 Cookie（用于获取头像等图片）
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     const requestHeaders = {
@@ -378,6 +397,7 @@ const createWindow = () => {
       responseHeaders: responseHeaders,
     });
   });
+  } // end sessionConfigured
 
   // Create the browser window.
   mainWindow = new BrowserWindow({
@@ -395,6 +415,7 @@ const createWindow = () => {
       contextIsolation: true,
       webSecurity: false, // 禁用 webSecurity 以允许跨域图片加载（Electron 桌面应用可以这样做）
       cache: false, // 🔧 禁用缓存，确保开发时所有资源都从服务器获取
+      session: session.defaultSession, // 与详情/播放窗共享登录态
     },
   });
   
@@ -443,10 +464,9 @@ const createWindow = () => {
     const loadDevServer = async () => {
       await waitForServer();
       try {
-        // 🔧 清除缓存，确保所有资源都从服务器获取
+        // 只清 HTTP 缓存；不要 clearStorageData，否则会清掉 token/登录态
         const ses = mainWindow.webContents.session;
         await ses.clearCache();
-        await ses.clearStorageData();
         console.log('已清除缓存，准备加载开发服务器');
         
         // 🔧 禁用缓存，添加时间戳参数确保每次都是新请求
@@ -733,11 +753,31 @@ const createWindow = () => {
   });
 };
 
+/** 二次启动 / 任务栏再点：聚焦已有主窗口，没有则重建（保留播放窗与登录态） */
+function focusOrCreateMainWindow() {
+  if (isInstallingUpdate) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  createWindow();
+}
+
+if (gotTheLock) {
+  app.on('second-instance', () => {
+    // Windows：仅留播放窗时再点快捷方式，应回到同一进程并打开/聚焦主窗口
+    focusOrCreateMainWindow();
+  });
+}
+
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 // 使用 whenReady 而不是 on('ready')，避免与 macOS activate 竞态。
 app.whenReady().then(() => {
+  if (!gotTheLock) return;
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
   }
@@ -770,17 +810,15 @@ app.on('activate', () => {
   // On OS X it's common to re-create a window in the app when the
   // dock icon is clicked and there are no other windows open.
   // 启动阶段 activate 可能先于 ready，必须等 app 就绪再碰 session。
-  if (BrowserWindow.getAllWindows().length === 0) {
-    if (app.isReady()) {
-      createWindow();
-    } else {
-      app.whenReady().then(() => {
-        if (isInstallingUpdate) return;
-        if (BrowserWindow.getAllWindows().length === 0) {
-          createWindow();
-        }
-      });
-    }
+  // 仅剩播放/详情窗时点 dock，也恢复主窗口（与 Windows 二次启动一致）
+  const reopenMain = () => {
+    if (isInstallingUpdate) return;
+    focusOrCreateMainWindow();
+  };
+  if (app.isReady()) {
+    reopenMain();
+  } else {
+    app.whenReady().then(reopenMain);
   }
 });
 
@@ -1636,6 +1674,9 @@ ipcMain.handle('download-update', async (event, downloadUrl, fileName) => {
 ipcMain.handle('download-video', (event, payload) => startVideoDownload(event, payload));
 ipcMain.handle('cancel-video-download', (event, downloadId) => cancelVideoDownload(event, downloadId));
 ipcMain.handle('show-downloaded-file', (event, filePath) => showDownloadedFile(event, filePath));
+
+// HLS 分片磁盘缓存（对齐 Android Media3VideoCache）
+registerHlsDiskCacheIpc(ipcMain);
 
 // 安装更新文件：先退出当前程序，再按平台延迟启动安装包
 ipcMain.handle('install-update', async (event, filePath) => {

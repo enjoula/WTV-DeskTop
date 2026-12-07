@@ -3,8 +3,8 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { logoutUser, fetchCurrentUser } from '../store/authSlice';
-import { getMessageUnreadCount } from '../api/user';
 import { processAvatarUrl } from '../config/apiConfig';
+import { didEnterHomeOrMine, fetchUnreadCountCoalesced, setLastUnreadCount } from '../utils/messageUnread';
 import PlatformIcon from './PlatformIcon';
 
 const Header = () => {
@@ -17,46 +17,39 @@ const Header = () => {
   const [avatarError, setAvatarError] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const dropdownRef = useRef(null);
+  const prevPathRef = useRef('');
 
   const refreshUnreadCount = useCallback(async () => {
     if (!isAuthenticated) {
       setUnreadCount(0);
       return;
     }
-    try {
-      const response = await getMessageUnreadCount();
-      const resData = response?.data || {};
-      if (resData.code === 0) {
-        setUnreadCount(Number(resData.data?.unread_count) || 0);
-      }
-    } catch (_) {
-      // 红点失败不打扰用户
-    }
+    const count = await fetchUnreadCountCoalesced();
+    setUnreadCount(count);
   }, [isAuthenticated]);
 
+  // 仅在进入首页 / 我的 时请求未读数（另受 5 分钟节流）
   useEffect(() => {
-    refreshUnreadCount();
-  }, [refreshUnreadCount, location.pathname]);
+    if (!isAuthenticated) {
+      setUnreadCount(0);
+      prevPathRef.current = location.pathname;
+      return;
+    }
+    if (didEnterHomeOrMine(prevPathRef.current, location.pathname)) {
+      refreshUnreadCount();
+    }
+    prevPathRef.current = location.pathname;
+  }, [isAuthenticated, location.pathname, refreshUnreadCount]);
 
+  // 消息页已读后仅本地清角标，不再打 unread-count
   useEffect(() => {
-    if (!isAuthenticated) return undefined;
-
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        refreshUnreadCount();
-      }
+    const onUpdated = () => {
+      setLastUnreadCount(0);
+      setUnreadCount(0);
     };
-    const onUpdated = () => refreshUnreadCount();
-    document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('wtv-messages-updated', onUpdated);
-    // 登录后定时刷新，避免在线收到新消息时红点不更新
-    const timer = window.setInterval(refreshUnreadCount, 45000);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('wtv-messages-updated', onUpdated);
-      window.clearInterval(timer);
-    };
-  }, [isAuthenticated, refreshUnreadCount]);
+    return () => window.removeEventListener('wtv-messages-updated', onUpdated);
+  }, []);
 
   const handleLogout = () => {
     dispatch(logoutUser()).then(() => {
@@ -65,11 +58,7 @@ const Header = () => {
   };
 
   const toggleMenu = () => {
-    const next = !isMenuOpen;
-    setIsMenuOpen(next);
-    if (next) {
-      refreshUnreadCount();
-    }
+    setIsMenuOpen(!isMenuOpen);
   };
 
   // 应用启动时，如果用户已登录但没有用户信息，自动获取用户信息

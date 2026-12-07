@@ -4,9 +4,9 @@
   "workspaces": [
     "src/renderer"
   ],
-  "version": "1.5.8",
-  "versionCode": 158,
-  "buildDate": "20261130",
+  "version": "1.6.8",
+  "versionCode": 168,
+  "buildDate": "20261207",
   "description": "看视频 - WTV Desktop Application",
   "main": "src/main/main.js",
   "scripts": {
@@ -52,7 +52,7 @@
     },
     "afterPack": "build/after-pack.js",
     "directories": {
-      "output": "dist/Windows"
+      "output": "dist/Linux-X64"
     },
     "icon": "build/icons/icon.png",
     "compression": "maximum",

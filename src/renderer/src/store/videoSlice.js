@@ -230,6 +230,7 @@ const videoSlice = createSlice({
       pagination: {},
       loading: false,
       error: null,
+      latestRequestId: null,
     },
     episodes: {
       data: [],
@@ -272,6 +273,7 @@ const videoSlice = createSlice({
         pagination: {},
         loading: false,
         error: null,
+        latestRequestId: null,
       };
     },
     clearPlayUrl: (state) => {
@@ -879,19 +881,30 @@ const videoSlice = createSlice({
         state.searchResults.error = action.payload?.message || '搜索失败';
       })
       // 筛选结果
-      .addCase(filterVideoList.pending, (state) => {
+      .addCase(filterVideoList.pending, (state, action) => {
         state.filterResults.loading = true;
         state.filterResults.error = null;
+        state.filterResults.latestRequestId = action.meta.requestId;
+        // 新筛选（第 1 页）清空旧列表，避免与翻页结果交错
+        if ((action.meta.arg?.page || 1) === 1) {
+          state.filterResults.data = [];
+          state.filterResults.pagination = {};
+        }
       })
       .addCase(filterVideoList.fulfilled, (state, action) => {
+        // 忽略过期请求，防止切换筛选/翻页竞态导致列表乱跳
+        if (action.meta.requestId !== state.filterResults.latestRequestId) {
+          return;
+        }
         state.filterResults.loading = false;
         // 添加空值检查
         if (action.payload && action.payload.data && action.payload.data.list && Array.isArray(action.payload.data.list)) {
-          const currentPage = action.payload.data.page || 1;
+          const requestedPage = action.meta.arg?.page || 1;
+          const currentPage = action.payload.data.page || requestedPage;
           const newList = action.payload.data.list;
           
-          // 如果是第一页，替换数据；否则追加数据
-          if (currentPage === 1) {
+          // 以请求页码为准：第 1 页替换，其余追加（避免接口页码异常时整表被覆盖）
+          if (requestedPage === 1) {
             state.filterResults.data = newList;
           } else {
             // 追加新数据，避免重复
@@ -931,6 +944,9 @@ const videoSlice = createSlice({
         }
       })
       .addCase(filterVideoList.rejected, (state, action) => {
+        if (action.meta.requestId !== state.filterResults.latestRequestId) {
+          return;
+        }
         state.filterResults.loading = false;
         state.filterResults.error = action.payload?.message || '筛选失败';
       })

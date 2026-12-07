@@ -9,11 +9,42 @@ import {
   fetchVarietyShows, 
   fetchDocumentaries,
   filterVideoList,
+  clearFilterResults,
   setCurrentCategory,
 } from '../store/videoSlice';
 import FilterPanel from '../components/FilterPanel';
 import VideoImage from '../components/VideoImage';
 import StarRating from '../components/StarRating';
+
+const hasSelectedFilters = (filters = {}) =>
+  Object.keys(filters).some((key) => filters[key] && filters[key] !== '');
+
+const buildFilterRequestParams = (category, filters, pageNum) => {
+  const filterMapping = {
+    regions: 'country',
+    years: 'year',
+    genres: 'tags',
+  };
+  const typeMapping = {
+    movies: 'movie',
+    tv: 'tv',
+    anime: 'anime',
+    tvshow: 'tvshow',
+    documentary: 'doc',
+  };
+
+  return Object.entries(filters).reduce((acc, [key, value]) => {
+    if (value && value !== '') {
+      const apiKey = filterMapping[key] || key;
+      acc[apiKey] = value;
+    }
+    return acc;
+  }, {
+    type: typeMapping[category] || category,
+    page: pageNum,
+    size: 10,
+  });
+};
 
 const VideoList = () => {
   const { category } = useParams();
@@ -46,12 +77,11 @@ const VideoList = () => {
   const lastScrollYRef = useRef(0);
   // 标记当前分类是否已完成滚动恢复，避免数据追加时重复触发
   const restoredCategoryRef = useRef(null);
+  const filtersActive = hasSelectedFilters(activeFilters);
   
-  // 根据类别选择对应的状态
+  // 有筛选项时始终展示筛选结果（含加载中），避免翻页 loading 时切回未筛选列表导致乱跳
   const getCategoryData = () => {
-    // 如果有筛选条件且筛选结果不为空，使用筛选结果
-    const hasActiveFilters = Object.keys(activeFilters).some(key => activeFilters[key] && activeFilters[key] !== '');
-    if (hasActiveFilters && filterResults.data.length > 0 && filterResults.loading === false) {
+    if (filtersActive) {
       return filterResults;
     }
     
@@ -139,6 +169,14 @@ const VideoList = () => {
   }, [category, categoryData.data.length, categoryData.error, readStoredNumber, scrollStorageKey]);
   
   useEffect(() => {
+    // 记录当前分类，用于详情页顶部高亮
+    dispatch(setCurrentCategory(category));
+
+    // 筛选态由 filterVideoList 负责，不要再拉未筛选列表，否则会和筛选翻页互相抢数据
+    if (filtersActive) {
+      return;
+    }
+
     // 防止重复调用：如果正在获取同一分类的数据，跳过
     if (fetchingRef.current && categoryFetchedRef.current === category) {
       console.log('正在获取该分类数据，跳过重复调用:', category);
@@ -156,9 +194,6 @@ const VideoList = () => {
       console.log('数据正在加载中，跳过重复调用:', category);
       return;
     }
-
-    // 记录当前分类，用于详情页顶部高亮
-    dispatch(setCurrentCategory(category));
 
     // 切换分类时的处理
     if (categoryFetchedRef.current !== category) {
@@ -218,13 +253,17 @@ const VideoList = () => {
     };
     
     fetchData(1);
-  }, [category, dispatch, categoryData.loading, categoryData.data.length, pageStorageKey]); // 添加 categoryData 相关依赖，确保状态变化时能正确判断
+  }, [category, dispatch, categoryData.loading, categoryData.data.length, pageStorageKey, filtersActive]);
 
   // 同步当前页码（来自分页信息或本地缓存）
   useEffect(() => {
     const currentPage = categoryData.pagination?.page;
     if (currentPage && currentPage !== page) {
       setPage(currentPage);
+    }
+    // 筛选翻页的页码不要写回未筛选列表的缓存，避免取消筛选后页码乱跳
+    if (filtersActive) {
+      return;
     }
     if (currentPage) {
       sessionStorage.setItem(pageStorageKey(category), String(currentPage));
@@ -234,7 +273,7 @@ const VideoList = () => {
     if (storedPage && storedPage !== page) {
       setPage(storedPage);
     }
-  }, [category, categoryData.pagination?.page, page, pageStorageKey, readStoredNumber]);
+  }, [category, categoryData.pagination?.page, page, pageStorageKey, readStoredNumber, filtersActive]);
   
   // 懒加载：加载更多数据
   const loadMore = useCallback(() => {
@@ -255,39 +294,12 @@ const VideoList = () => {
     console.log('懒加载触发，加载更多数据');
     loadingRef.current = true;
 
-    // 如果当前显示的是筛选结果，也支持加载更多
-    const hasActiveFilters = Object.keys(activeFilters).some(key => activeFilters[key] && activeFilters[key] !== '');
-    if (hasActiveFilters && filterResults.data.length > 0) {
-      const nextPage = (filterResults.pagination?.page || 1) + 1;
+    // 筛选态翻页：始终走筛选接口，页码只依赖筛选结果分页
+    if (filtersActive) {
+      const nextPage = (filterResults.pagination?.page || page || 1) + 1;
       console.log('加载筛选结果的下一页:', nextPage);
-      
-      // 构建筛选参数
-      const filterMapping = {
-        'regions': 'country',
-        'years': 'year',
-        'genres': 'tags'
-      };
-      const typeMapping = {
-        'movies': 'movie',
-        'tv': 'tv',
-        'anime': 'anime',
-        'tvshow': 'tvshow',
-        'documentary': 'doc'
-      };
-      
-      const filterParams = Object.entries(activeFilters).reduce((acc, [key, value]) => {
-        if (value && value !== '') {
-          const apiKey = filterMapping[key] || key;
-          acc[apiKey] = value;
-        }
-        return acc;
-      }, {
-        type: typeMapping[category] || category,
-        page: nextPage,
-        size: 10
-      });
-      
-      dispatch(filterVideoList(filterParams)).finally(() => {
+      setPage(nextPage);
+      dispatch(filterVideoList(buildFilterRequestParams(category, activeFilters, nextPage))).finally(() => {
         loadingRef.current = false;
       });
       return;
@@ -323,7 +335,7 @@ const VideoList = () => {
     fetchPromise.finally(() => {
       loadingRef.current = false;
     });
-  }, [category, page, categoryData, activeFilters, filterResults, dispatch, pageStorageKey]);
+  }, [category, page, categoryData, activeFilters, filtersActive, filterResults.pagination?.page, dispatch, pageStorageKey]);
 
   // 始终保持 loadMore 最新引用，避免 Observer 闭包捕获过期值
   const loadMoreRef = useRef(loadMore);
@@ -356,64 +368,38 @@ const VideoList = () => {
   const handleFilterChange = (newFilters) => {
     setActiveFilters(newFilters);
     setPage(1); // 重置到第一页
-    
-    // 构建筛选参数
-    const filterMapping = {
-      'regions': 'country',
-      'years': 'year',
-      'genres': 'tags'
-    };
-    const typeMapping = {
-      'movies': 'movie',
-      'tv': 'tv',
-      'anime': 'anime',
-      'tvshow': 'tvshow',
-      'documentary': 'doc'
-    };
-    
-    // 构建筛选参数，确保使用接口返回的原始值
-    const activeFilterParams = Object.entries(newFilters).reduce((acc, [key, value]) => {
-      if (value && value !== '') {
-        const apiKey = filterMapping[key] || key;
-        // value 是从接口返回的原始值拆分出来的，可以直接使用
-        // 例如：接口返回 "中国内地, 中国香港"，拆分后用户选择 "中国内地"
-        // 这里传递的 "中国内地" 就是接口返回的原始值的一部分
-        acc[apiKey] = value;
-        console.log(`筛选参数 ${apiKey}:`, value, '(使用接口返回的原始值)');
-      }
-      return acc;
-    }, {});
+    loadingRef.current = false;
+    // 换筛选时回到顶部，避免沿用上一列表的滚动位置造成观感跳动
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    lastScrollYRef.current = 0;
+    sessionStorage.setItem(scrollStorageKey(category), '0');
+    sessionStorage.setItem(pageStorageKey(category), '1');
     
     // 如果有筛选条件，使用筛选接口；否则加载原始数据
-    if (Object.keys(activeFilterParams).length > 0) {
-    const filterParams = {
-        type: typeMapping[category] || category,
-        ...activeFilterParams,
-      page: 1,
-        size: 10
-    };
-    dispatch(filterVideoList(filterParams));
+    if (hasSelectedFilters(newFilters)) {
+      dispatch(filterVideoList(buildFilterRequestParams(category, newFilters, 1)));
     } else {
+      dispatch(clearFilterResults());
       // 没有筛选条件，加载原始数据
       const params = { page: 1, size: 10 };
-    switch (category) {
-      case 'movies':
-        dispatch(fetchMovies(params));
-        break;
-      case 'tv':
-        dispatch(fetchTVShows(params));
-        break;
-      case 'anime':
-        dispatch(fetchAnime(params));
-        break;
-      case 'tvshow':
-        dispatch(fetchVarietyShows(params));
-        break;
-      case 'documentary':
-        dispatch(fetchDocumentaries(params));
-        break;
-      default:
-        dispatch(fetchMovies(params));
+      switch (category) {
+        case 'movies':
+          dispatch(fetchMovies(params));
+          break;
+        case 'tv':
+          dispatch(fetchTVShows(params));
+          break;
+        case 'anime':
+          dispatch(fetchAnime(params));
+          break;
+        case 'tvshow':
+          dispatch(fetchVarietyShows(params));
+          break;
+        case 'documentary':
+          dispatch(fetchDocumentaries(params));
+          break;
+        default:
+          dispatch(fetchMovies(params));
       }
     }
   };
@@ -440,7 +426,8 @@ const VideoList = () => {
   // 切换分类时重置筛选条件
   useEffect(() => {
     setActiveFilters({});
-  }, [category]);
+    dispatch(clearFilterResults());
+  }, [category, dispatch]);
   
   return (
     <div className="video-list-page">

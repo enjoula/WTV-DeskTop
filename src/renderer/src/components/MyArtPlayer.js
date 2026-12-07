@@ -4,6 +4,12 @@ import Hls from 'hls.js';
 import { destroyHlsInstance, silenceAllPageMedia, stopMediaElement } from '../utils/mediaCleanup';
 import { lockHlsHighestLevel } from '../utils/hlsQuality';
 import { FilterLevel, filterM3u8Ads } from '../utils/m3u8AdFilter';
+import {
+  markHlsSegmentCached,
+  notifyHlsPlaybackPosition,
+  onHlsPlayerStarting,
+  takeHotCachedHlsSegment,
+} from '../utils/hlsStartupPrefetcher';
 
 /** 全局只允许一路 HLS/ArtPlayer，防止切片后旧实例继续出声 */
 let liveArtPlayer = null;
@@ -55,23 +61,105 @@ function filterAdsFromM3U8(m3u8Content, playlistUrl) {
   return filterM3u8Ads(m3u8Content, FilterLevel.STRONG, playlistUrl || null);
 }
 
-// ─── 自定义 HLS.js Loader：manifest/level 成功后过滤广告分片
+// ─── 自定义 HLS.js Loader：manifest/level 去广告；fragment 可同步命中热缓存
+//
+// 约束：
+// 1) 禁止在播放路径 await 磁盘 IPC（否则 abort 时 Promise 挂死 → 缓存播完不再拉流）
+// 2) 热缓存命中也绝不能在 load() 调用栈内同步 onSuccess（会重入 hls.js，起播后无分片请求）
+// 3) 热缓存只认完整 URL，避免不同剧短文件名串缓存
 class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
   constructor(config) {
     super(config);
+    this._wtvAbortGen = 0;
     const load = this.load.bind(this);
+    const abort = this.abort.bind(this);
+
+    this.abort = function () {
+      this._wtvAbortGen += 1;
+      try {
+        abort();
+      } catch (_) { /* ignore */ }
+    };
+
     this.load = function (context, hlsConfig, callbacks) {
-      if (context.type === 'manifest' || context.type === 'level') {
-        const onSuccess = callbacks.onSuccess;
-        callbacks.onSuccess = function (response, stats, ctx, networkDetails) {
-          if (response.data && typeof response.data === 'string') {
-            const playlistUrl = (ctx && (ctx.url || ctx.responseUrl)) || context.url || '';
-            response.data = filterAdsFromM3U8(response.data, playlistUrl);
-          }
-          return onSuccess(response, stats, ctx, networkDetails);
-        };
+      const gen = this._wtvAbortGen;
+      const isAborted = () => gen !== this._wtvAbortGen;
+
+      const runNetwork = () => {
+        if (isAborted()) return;
+        if (context.type === 'manifest' || context.type === 'level') {
+          const onSuccess = callbacks.onSuccess;
+          callbacks.onSuccess = function (response, stats, ctx, networkDetails) {
+            if (response.data && typeof response.data === 'string') {
+              const playlistUrl = (ctx && (ctx.url || ctx.responseUrl)) || context.url || '';
+              response.data = filterAdsFromM3U8(response.data, playlistUrl);
+            }
+            return onSuccess(response, stats, ctx, networkDetails);
+          };
+        } else if (context.type === 'fragment' && context.url) {
+          const onSuccess = callbacks.onSuccess;
+          callbacks.onSuccess = function (response, stats, ctx, networkDetails) {
+            try {
+              const data = response?.data;
+              if (data && data.byteLength > 0) {
+                markHlsSegmentCached(context.url, data);
+                if (window.electronAPI?.hlsCachePut) {
+                  window.electronAPI.hlsCachePut(context.url, data).catch(() => {});
+                }
+              }
+            } catch (_) { /* ignore */ }
+            return onSuccess(response, stats, ctx, networkDetails);
+          };
+        }
+        load(context, hlsConfig, callbacks);
+      };
+
+      // 清单 / key：直接网络
+      if (context.type !== 'fragment' || !context.url) {
+        runNetwork();
+        return;
       }
-      load(context, hlsConfig, callbacks);
+
+      // 分片：完整 URL 热缓存命中则异步交付；否则立刻发网
+      const cached = takeHotCachedHlsSegment(context.url);
+      if (!cached || !cached.byteLength) {
+        runNetwork();
+        return;
+      }
+
+      // 异步交付，避免 load() 栈内同步 onSuccess 重入
+      Promise.resolve().then(() => {
+        if (isAborted()) {
+          try {
+            if (typeof callbacks.onAbort === 'function') {
+              callbacks.onAbort(this.stats, context, null);
+            }
+          } catch (_) { /* ignore */ }
+          return;
+        }
+        const now = performance.now();
+        const stats = this.stats;
+        stats.aborted = false;
+        stats.loaded = cached.byteLength;
+        stats.total = cached.byteLength;
+        stats.retry = 0;
+        stats.chunkCount = 1;
+        stats.bwEstimate = 0;
+        stats.loading = { start: now, first: now, end: now };
+        stats.parsing = { start: now, end: now };
+        stats.buffering = { start: now, first: now, end: now };
+        try {
+          callbacks.onSuccess(
+            { url: context.url, data: cached },
+            stats,
+            context,
+            null
+          );
+        } catch (err) {
+          console.warn('WTV HLS hot cache deliver failed, fallback network', err);
+          runNetwork();
+        }
+      });
     };
   }
 }
@@ -194,6 +282,8 @@ function getForwardBufferSeconds(video) {
 
 const MyArtPlayer = forwardRef(({
   url,
+  // 起播/续播起点（秒）。对齐 Android setMediaSource(startMs)：有进度时从该点拉片，避免先下片头再 seek
+  initialTime = 0,
   playing = false,
   volume = 1,
   muted = false,
@@ -270,6 +360,11 @@ const MyArtPlayer = forwardRef(({
   const lastPlaybackEndedAtRef = useRef(0);
   // 用户拖动进度条的目标时间：seek 失败/HLS 恢复时 currentTime 可能掉回 0，用此值保住位点
   const intendedSeekTimeRef = useRef(null);
+  const initialTimeRef = useRef(Number(initialTime) || 0);
+
+  useEffect(() => {
+    initialTimeRef.current = Number(initialTime) || 0;
+  }, [initialTime]);
 
   useEffect(() => {
     autoNextEpisodeRef.current = autoNextEpisode;
@@ -492,17 +587,22 @@ const MyArtPlayer = forwardRef(({
       if (liveHlsPlayer === hls) liveHlsPlayer = null;
     };
 
-    // 先停掉页面上可能残留的旧媒体（切视频/复用播放窗时尤其关键）
-    silenceAllPageMedia();
+    // 只拆自己的旧实例。不要在此处 silenceAllPageMedia：
+    // 切集时新旧 effect 交错，全页静音会把刚创建的 video/hls 一并掐死 → 无网络请求。
     teardownPlayer(artInstanceRef.current, hlsInstanceRef.current);
     artInstanceRef.current = null;
     hlsInstanceRef.current = null;
 
     lastPlaybackEndedAtRef.current = 0;
-    // 新源起播：若无重建续播点，清掉旧的拖动目标，避免串到下一集
-    if (pendingResumeRef.current == null) {
-      intendedSeekTimeRef.current = null;
-    }
+    // 换源起播位点：只认「硬恢复 pending」或业务层 initialTime。
+    // 绝不能沿用上一集 intendedSeekTime，否则会 startLoad 到错误进度，切集后长时间不播且几乎不占网。
+    const pendingResume = pendingResumeRef.current;
+    pendingResumeRef.current = null;
+    const fromProp = Number(initialTimeRef.current) || 0;
+    const startAt = (typeof pendingResume === 'number' && pendingResume > 0.5)
+      ? pendingResume
+      : (fromProp > 0.5 ? fromProp : 0);
+    intendedSeekTimeRef.current = startAt > 0.5 ? startAt : null;
 
     const emitPlaybackEnded = (source) => {
       const now = Date.now();
@@ -543,7 +643,8 @@ const MyArtPlayer = forwardRef(({
       // video.src，Chromium 无法原生播放 → "The element has no supported sources"。
       // 显式 type 才能命中下方 customType.m3u8，走 Hls.js。
       type: isHLS ? 'm3u8' : undefined,
-      autoplay: playing,
+      // 切集后 playing 可能短暂为 false；HLS 仍应自动起播，避免只建实例不拉流
+      autoplay: true,
       volume,
       muted,
       // 使用自定义设置面板里的「播放速度」selector，而不是内置内联文字
@@ -590,17 +691,20 @@ const MyArtPlayer = forwardRef(({
             };
 
             const buildHlsConfig = () => {
+              // 缓冲策略对齐 LunaTV（maxBufferLength/backBufferLength 30s、maxBufferSize 60MB）。
+              // 3→6 分钟超前由磁盘预取承担，不把长窗口塞进 MSE，避免播几分钟后触顶停拉。
+              // Electron 不跟 LunaTV 开 enableWorker/lowLatencyMode（Worker 易静默停拉）。
+              // 切集必须 autoStartLoad=true，否则偶发不进 MANIFEST_PARSED/startLoad，表现为零网络请求。
               return {
-                // 去广告常开：始终使用过滤 Loader
+                // 去广告常开：STRONG 过滤 Loader（优于 LunaTV 只剥 DISCONTINUITY）
                 loader: CustomHlsJsLoader,
-                // Electron 下 Worker 偶发静默停住后不再拉分片，主线程更稳
                 enableWorker: false,
                 lowLatencyMode: false,
-                // 预加载约 200s / 200MB；过大时换片 destroy 会变慢，过小则进度条缓冲偏短
+                autoStartLoad: true,
                 backBufferLength: 30,
-                maxBufferLength: 200,
-                maxMaxBufferLength: 300,
-                maxBufferSize: 200 * 1000 * 1000,
+                maxBufferLength: 30,
+                maxMaxBufferLength: 60,
+                maxBufferSize: 60 * 1000 * 1000,
                 maxBufferHole: 1.5,
                 highBufferWatchdogPeriod: 2,
                 nudgeOffset: 0.1,
@@ -618,14 +722,24 @@ const MyArtPlayer = forwardRef(({
               };
             };
 
-            // seek 失败后 currentTime 可能掉回 0；恢复拉流时优先用用户拖动目标
+            // seek 失败后 currentTime 可能掉回 0；仅在「未追上目标」时用拖动位点，
+            // 已正常播过之后用当前进度，避免卡顿恢复又跳回旧拖动点
             const getRecoverTime = () => {
               const intended = intendedSeekTimeRef.current;
               const current = video?.currentTime || 0;
               if (typeof intended === 'number' && intended > 0.5) {
-                if (current <= 1 || Math.abs(current - intended) > 1.5) {
+                if (current <= 1) {
                   return intended;
                 }
+                // 已到达或超过拖动目标 → 以当前进度为准，并清掉过期目标
+                if (current >= intended - 0.8) {
+                  if (current > intended + 1.5) {
+                    intendedSeekTimeRef.current = null;
+                  }
+                  return current;
+                }
+                // 仍明显落后于目标（seek 未完成/落到错误点）→ 继续钉目标
+                return intended;
               }
               return current;
             };
@@ -661,7 +775,7 @@ const MyArtPlayer = forwardRef(({
                 lastFragAt = Date.now();
               });
               instance.on(HlsClass.Events.MANIFEST_PARSED, () => {
-                // 多档时先用偏高但不一定是最高的档起播，加快首帧
+                // 多档时先用偏高但不一定是最高的档起播，加快首帧；首片后再锁最高清
                 try {
                   const levels = instance.levels || [];
                   if (levels.length > 2) {
@@ -672,6 +786,14 @@ const MyArtPlayer = forwardRef(({
                   } else if (levels.length > 0) {
                     lockHlsHighestLevel(instance);
                     qualityLocked = true;
+                  }
+                } catch (_) { /* ignore */ }
+                // 续播位点：清单就绪后再钉到目标进度并续拉
+                try {
+                  const t = getRecoverTime();
+                  if (t > 1) {
+                    try { video.currentTime = t; } catch (_) { /* ignore */ }
+                    instance.startLoad(Math.max(0, t - 0.3));
                   }
                 } catch (_) { /* ignore */ }
                 resetFatalCounters();
@@ -688,6 +810,21 @@ const MyArtPlayer = forwardRef(({
                 if (!data.fatal) {
                   if (ED) {
                     const d = data.details;
+                    // SourceBuffer 塞满后 hls 会停拉；清掉进度后方缓冲再续拉
+                    if (d === ED.BUFFER_FULL_ERROR) {
+                      console.warn('WTV HLS buffer full → flush back + startLoad');
+                      try {
+                        const ct = video.currentTime || 0;
+                        if (typeof instance.trigger === 'function' && HlsClass.Events?.BUFFER_FLUSHING) {
+                          instance.trigger(HlsClass.Events.BUFFER_FLUSHING, {
+                            startOffset: 0,
+                            endOffset: Math.max(0, ct - 8),
+                          });
+                        }
+                      } catch (_) { /* ignore */ }
+                      try { startLoadAtRecoverTime(instance); } catch (_) { /* ignore */ }
+                      return;
+                    }
                     if (
                       d === ED.BUFFER_STALLED_ERROR ||
                       d === ED.BUFFER_SEEK_OVER_HOLE ||
@@ -781,6 +918,7 @@ const MyArtPlayer = forwardRef(({
               } catch (_) { /* ignore */ }
 
               try {
+                onHlsPlayerStarting(src);
                 hls = new HlsClass(buildHlsConfig());
                 hlsInstanceRef.current = hls;
                 liveHlsPlayer = hls;
@@ -883,14 +1021,20 @@ const MyArtPlayer = forwardRef(({
               }, 1000);
             };
 
+            onHlsPlayerStarting(src);
             hls = new HlsClass(buildHlsConfig());
             hlsInstanceRef.current = hls;
             liveHlsPlayer = hls;
+            bindHlsEvents(hls);
             hls.loadSource(src);
             hls.attachMedia(video);
             // 将 hls 实例挂到 video 元素上，兼容 VideoDetail.js 中的检测逻辑
             video.hls = hls;
-            bindHlsEvents(hls);
+            // 立即拉流（切集后不能只等事件）；有续播点则从目标附近开始
+            try {
+              const t = startAt > 1 ? startAt : (getRecoverTime() > 1 ? getRecoverTime() : 0);
+              hls.startLoad(t > 1 ? Math.max(0, t - 0.3) : -1);
+            } catch (_) { /* ignore */ }
             startFreezeWatchdog();
 
             // 播放中途缓冲跟不上：stalled / waiting 时续拉，并通知倍速门控临时降速
@@ -1125,22 +1269,50 @@ const MyArtPlayer = forwardRef(({
         }
         rateGate.setTarget(initialTarget);
 
-        // 恢复重建前记录的播放进度（如有）
-        if (pendingResumeRef.current !== null) {
-          const t = pendingResumeRef.current;
+        // 恢复重建前/续播进度（HLS 已在 MANIFEST_PARSED startLoad(t)；此处兜底非 HLS 与重建场景）
+        {
+          const pending = pendingResumeRef.current;
           pendingResumeRef.current = null;
-          if (t > 0) intendedSeekTimeRef.current = t;
-          art.video.addEventListener('canplay', function seekOnce() {
-            if (t > 0) art.seek = t;
-            art.video.removeEventListener('canplay', seekOnce);
-          }, { once: true });
+          const t = (typeof pending === 'number' && pending > 0)
+            ? pending
+            : (typeof intendedSeekTimeRef.current === 'number' && intendedSeekTimeRef.current > 0
+              ? intendedSeekTimeRef.current
+              : 0);
+          if (t > 0) {
+            intendedSeekTimeRef.current = t;
+            art.video.addEventListener('canplay', function seekOnce() {
+              if (t > 0) art.seek = t;
+              art.video.removeEventListener('canplay', seekOnce);
+            }, { once: true });
+          }
         }
 
         // ─── 时间更新：同时触发 onTimeUpdate 和 onProgress（保证进度保存频率）
         // 同时执行片头/片尾跳过检测（与 LunaTV video:timeupdate 逻辑一致）
+        let lastAheadNotifyAt = 0;
         const handleTimeUpdate = () => {
           const currentTime = art.video.currentTime;
           const dur = art.video.duration;
+
+          // 正常播过拖动目标后清除，防止后续卡顿恢复误跳回旧位点
+          const intended = intendedSeekTimeRef.current;
+          if (
+            typeof intended === 'number' &&
+            intended > 0.5 &&
+            typeof currentTime === 'number' &&
+            currentTime > intended + 1.5
+          ) {
+            intendedSeekTimeRef.current = null;
+          }
+
+          // 播中补片：约 1.5s 节流；缓存不足 3 分钟则补到 6 分钟
+          if (isHLS && typeof currentTime === 'number' && currentTime >= 0) {
+            const nowMs = Date.now();
+            if (nowMs - lastAheadNotifyAt >= 1500) {
+              lastAheadNotifyAt = nowMs;
+              try { notifyHlsPlaybackPosition(currentTime); } catch (_) { /* ignore */ }
+            }
+          }
 
           // ── 片头/片尾跳过检测（1.5s 节流，与 LunaTV 一致）
           const cfg = skipConfigRef.current;
@@ -1217,6 +1389,81 @@ const MyArtPlayer = forwardRef(({
           }
         };
 
+        /**
+         * seek 到未缓冲区间：只 startLoad，不要先 stopLoad。
+         * 拖动中反复 stop/start 会把 hls 加载态打挂，表现为卡住且不再请求分片。
+         */
+        let seekLoadWatchTimer = null;
+        const hasForwardBufferAt = (timeSec) => {
+          const buffered = art?.video?.buffered;
+          if (!buffered || buffered.length === 0) return false;
+          const t = Math.max(0, Number(timeSec) || 0);
+          try {
+            for (let i = 0; i < buffered.length; i += 1) {
+              if (buffered.start(i) - 0.35 <= t && t <= buffered.end(i) - 0.15) {
+                return buffered.end(i) - t >= 0.5;
+              }
+            }
+          } catch (_) { /* ignore */ }
+          return false;
+        };
+        const forceHlsLoadAt = (timeSec) => {
+          if (!isHLS) return;
+          const hls = art?.video?.hls || hlsInstanceRef.current;
+          if (!hls || typeof hls.startLoad !== 'function') return;
+          const t = Math.max(0, Number(timeSec) || 0);
+          // 已有足够前方缓冲则只通知预取，避免无谓打断
+          if (hasForwardBufferAt(t)) {
+            lastAheadNotifyAt = Date.now();
+            try { notifyHlsPlaybackPosition(t); } catch (_) { /* ignore */ }
+            return;
+          }
+          try {
+            if (typeof hls.resumeBuffering === 'function') hls.resumeBuffering();
+          } catch (_) { /* ignore */ }
+          try {
+            hls.startLoad(t > 0.5 ? Math.max(0, t - 0.3) : -1);
+          } catch (_) { /* ignore */ }
+          lastAheadNotifyAt = Date.now();
+          try { notifyHlsPlaybackPosition(t); } catch (_) { /* ignore */ }
+
+          // 1.2s 后仍无前方缓冲：再推一次 startLoad；再不行走 softRecover
+          if (seekLoadWatchTimer) {
+            clearTimeout(seekLoadWatchTimer);
+            seekLoadWatchTimer = null;
+          }
+          const watchToken = Date.now();
+          seekLoadWatchTimer = setTimeout(() => {
+            seekLoadWatchTimer = null;
+            if (!hls || hlsInstanceRef.current !== hls) return;
+            if (hasForwardBufferAt(t)) return;
+            console.warn('WTV HLS seek 后未出缓冲 → 再 startLoad', { t, watchToken });
+            try {
+              if (typeof hls.resumeBuffering === 'function') hls.resumeBuffering();
+            } catch (_) { /* ignore */ }
+            try {
+              hls.startLoad(Math.max(0, t - 0.3));
+            } catch (_) { /* ignore */ }
+            setTimeout(() => {
+              if (!hls || hlsInstanceRef.current !== hls) return;
+              if (hasForwardBufferAt(t)) return;
+              console.warn('WTV HLS seek 仍无缓冲 → stop/startLoad', { t });
+              try {
+                if (typeof hls.stopLoad === 'function') hls.stopLoad();
+              } catch (_) { /* ignore */ }
+              try {
+                if (typeof hls.resumeBuffering === 'function') hls.resumeBuffering();
+              } catch (_) { /* ignore */ }
+              try {
+                hls.startLoad(Math.max(0, t - 0.3));
+              } catch (_) { /* ignore */ }
+              try {
+                if (!art.video.paused) art.video.play().catch(() => {});
+              } catch (_) { /* ignore */ }
+            }, 1200);
+          }, 1200);
+        };
+
         const handleSeeking = () => {
           const t = art.video.currentTime;
           if (typeof t === 'number' && !Number.isNaN(t) && t >= 0) {
@@ -1229,6 +1476,7 @@ const MyArtPlayer = forwardRef(({
           const t = art.video.currentTime;
           if (typeof t === 'number' && !Number.isNaN(t) && t >= 0) {
             intendedSeekTimeRef.current = t;
+            forceHlsLoadAt(t);
           }
           if (onSeekRef.current) onSeekRef.current(t);
         };
@@ -1516,7 +1764,7 @@ const MyArtPlayer = forwardRef(({
       artInstanceRef.current = null;
       hlsInstanceRef.current = null;
       fullscreenControlElRef.current = null;
-      silenceAllPageMedia();
+      // 不在这里 silenceAllPageMedia，避免与紧接着挂载的新播放器抢同一 tick
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
