@@ -1,7 +1,13 @@
 // pages/PlayHistory.js
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getPlayHistory, deletePlayHistory, clearPlayHistory } from '../utils/playHistory';
+import {
+  getPlayHistory,
+  deletePlayHistory,
+  clearPlayHistory,
+  isHistoryFinished,
+  isNearlyFinished,
+} from '../utils/playHistory';
 import VideoImage from '../components/VideoImage';
 import { showTip } from '../utils/tips';
 
@@ -126,6 +132,8 @@ const PlayHistory = () => {
 
   const getProgressPercent = (progress, duration) => {
     if (!duration || duration <= 0) return 0;
+    // 对齐 TV：≥95% 展示为 100%
+    if (isNearlyFinished(progress, duration)) return 100;
     return Math.min(100, (progress / duration) * 100);
   };
 
@@ -157,7 +165,8 @@ const PlayHistory = () => {
           const progress = Number(item.progress) || 0;
           const duration = Number(item.duration) || 0;
           const progressPercent = getProgressPercent(progress, duration);
-          const isCompleted = progress === 0 && duration > 0; // 播放完成，从头开始
+          // 对齐 TV：≥95% 为看完；兼容旧版完成后 progress=0
+          const isCompleted = isHistoryFinished(progress, duration);
           
           // 调试日志（所有记录，特别是 progress 和 duration 为 0 的记录）
           if (progress === 0 && duration === 0) {

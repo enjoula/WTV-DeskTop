@@ -19,6 +19,59 @@ const getAddToPlaylist = () => {
 };
 
 /**
+ * 进度 ≥95% 视为看完（对齐 Android TV PlayHistoryUtils）。
+ * @param {number} progress - 播放进度（秒）
+ * @param {number} duration - 总时长（秒）
+ */
+export function isNearlyFinished(progress, duration) {
+  const p = Number(progress) || 0;
+  const d = Number(duration) || 0;
+  return d > 0 && p > 0 && p / d >= 0.95;
+}
+
+/**
+ * 列表展示「是否已看完」：≥95%，或兼容旧版完成后把 progress 置 0 仍保留 duration。
+ * 续播跳下一集请用 [isNearlyFinished]，避免把「进度为 0」误当成看完。
+ */
+export function isHistoryFinished(progress, duration) {
+  const p = Number(progress) || 0;
+  const d = Number(duration) || 0;
+  if (d <= 0) return false;
+  if (isNearlyFinished(p, d)) return true;
+  return p === 0;
+}
+
+/** 续播位置：≥95% 看完则归零（同集重播）。 */
+export function resumeProgress(progress, duration) {
+  if (isNearlyFinished(progress, duration)) return 0;
+  return Math.max(0, Number(progress) || 0);
+}
+
+/**
+ * 从集数列表中找下一集（按 episode_number 升序，对齐 TV findNextEpisodeNumber）。
+ * @returns {number|string|null}
+ */
+export function findNextEpisodeNumber(episodes, currentEpisode) {
+  if (!Array.isArray(episodes) || episodes.length === 0) return null;
+  const numbers = [
+    ...new Set(
+      episodes
+        .map((ep) => {
+          const raw = ep?.episode_number ?? ep?.id;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : null;
+        })
+        .filter((n) => n != null)
+    ),
+  ].sort((a, b) => a - b);
+  const current = Number(currentEpisode);
+  if (!Number.isFinite(current)) return null;
+  const idx = numbers.indexOf(current);
+  if (idx < 0 || idx >= numbers.length - 1) return null;
+  return numbers[idx + 1];
+}
+
+/**
  * 获取所有播放记录
  */
 export function getPlayHistory() {
@@ -197,20 +250,11 @@ export function updatePlayProgress(videoId, episode, progress, duration, videoTi
       };
       console.log('创建新记录:', record);
     } else {
-      // 确保 progress 和 duration 是数字类型
+      // 确保 progress 和 duration 是数字类型；库内保存真实进度（对齐 TV），续播时再按 ≥95% 处理
       const numProgress = Number(progress) || 0;
       const numDuration = Number(duration) || 0;
-      
-      // 如果播放进度接近结束（剩余时间少于5秒），视为播放完成
-      const remainingTime = numDuration - numProgress;
-      if (remainingTime <= 5 && numDuration > 0) {
-        // 播放完成，从头开始
-        record.progress = 0;
-        console.log('播放完成，重置进度为0');
-      } else {
-        record.progress = numProgress;
-        console.log('更新进度:', numProgress);
-      }
+      record.progress = numProgress;
+      console.log('更新进度:', numProgress);
       
       // 更新 duration 的策略：
       // 1. 如果新的 duration > 0，总是更新（即使记录中已有值）

@@ -33,6 +33,7 @@ const AUTH_ENCRYPT_PATHS = [
   '/membership/status',
   '/membership/order',
   '/membership/orders',
+  '/membership/redeem',
   '/billing/order',
   '/billing/purchases/videos',
   '/billing/purchases/episodes',

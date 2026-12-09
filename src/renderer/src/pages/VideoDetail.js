@@ -23,7 +23,13 @@ import { toggleFavorite } from '../api/user';
 import { logoutUser } from '../store/authSlice';
 import { showCenterTip } from '../utils/tips';
 import { silenceAllPageMedia, stopMediaElement } from '../utils/mediaCleanup';
-import { getVideoPlayHistory, updatePlayProgress } from '../utils/playHistory';
+import {
+  getVideoPlayHistory,
+  updatePlayProgress,
+  isNearlyFinished,
+  resumeProgress,
+  findNextEpisodeNumber,
+} from '../utils/playHistory';
 import { getPlayerSettings, updatePlayerSetting } from '../utils/playerSettings';
 import { PlaybackController } from '../utils/playbackController';
 import { fetchFavorites } from '../store/favoriteSlice';
@@ -2101,26 +2107,21 @@ const VideoDetail = () => {
         }
       }
       
-      // 更新播放进度（每5秒保存一次）
-      // 使用时间戳判断是否应该保存，确保每5秒更新一次
+      // 更新播放进度（每3秒落盘；各端一致）。另：首次、或进度跳变≥3秒（如 seek）也写。
       const now = Date.now();
       const timeSinceLastSave = now - lastSavedTimeRef.current;
-      const SAVE_INTERVAL = 5000; // 5秒（毫秒）
-      
-      // 判断是否应该保存：每5秒保存一次，或者首次保存（lastSavedTimeRef.current === 0）
-      // 或者进度变化超过1秒（确保重要进度变化被保存）
-      const progressChanged = Math.abs(validPlayedSeconds - lastSavedProgressRef.current) >= 1;
+      const SAVE_INTERVAL = 3000; // 3秒（毫秒）
+      const progressChanged = Math.abs(validPlayedSeconds - lastSavedProgressRef.current) >= 3;
       const shouldSave = (
-        timeSinceLastSave >= SAVE_INTERVAL || 
+        timeSinceLastSave >= SAVE_INTERVAL ||
         lastSavedTimeRef.current === 0 ||
         progressChanged
       ) && (
-        validPlayedSeconds >= 0 // 包括刚开始播放时（progress = 0）也保存
+        validPlayedSeconds >= 0
       );
-      
-      // 添加调试信息（仅在需要保存时输出，减少日志）
+
       if (shouldSave) {
-        console.log('✅ 准备保存播放记录（5秒更新）:', {
+        console.log('✅ 准备保存播放记录（3秒更新）:', {
           timeSinceLastSave: Math.round(timeSinceLastSave / 1000) + '秒',
           playedSeconds: Math.round(validPlayedSeconds),
           progressChanged,
@@ -2320,12 +2321,13 @@ const VideoDetail = () => {
         duration = playerRefInternal.current.getDuration() || 0;
       }
       
-      // 播放完成，从头开始（进度设为0，但保留时长）
+      // 播放完成：写入真实末尾进度（对齐 TV），续播时按 ≥95% 判定看完/下一集
+      const safeDuration = duration > 0 && !isNaN(duration) && isFinite(duration) ? duration : 0;
       updatePlayProgress(
         id,
         episode,
-        0, // 播放完成，从头开始
-        duration > 0 && !isNaN(duration) && isFinite(duration) ? duration : 0,
+        safeDuration > 0 ? safeDuration : 0,
+        safeDuration,
         videoInfo.title || videoInfo.name || '未知视频',
         videoInfo.cover_url || videoInfo.pic || '',
         videoType
@@ -3085,36 +3087,59 @@ const VideoDetail = () => {
     if (isEpisodeType && playHistory.episode !== null && playHistory.episode !== undefined) {
       // 等待episodes数据加载
       if (episodes.data && episodes.data.length > 0) {
-        // 检查该集数是否存在
+        const progress = Number(playHistory.progress) || 0;
+        const duration = Number(playHistory.duration) || 0;
+        // 对齐 TV：仅 ≥95% 视为看完并尝试下一集（不用 progress===0 旧标记，避免误跳）
+        const finished = isNearlyFinished(progress, duration);
+        const nextEpisode = finished
+          ? findNextEpisodeNumber(episodes.data, playHistory.episode)
+          : null;
+        const targetEpisode = nextEpisode != null ? nextEpisode : playHistory.episode;
+
+        // 检查目标集数是否存在
         const episodeExists = episodes.data.some(ep => {
           const episodeNumber = ep.episode_number || ep.id;
-          return String(episodeNumber) === String(playHistory.episode);
+          return String(episodeNumber) === String(targetEpisode);
         });
-        
+
         console.log('executeAutoPlayFromHistory: 检查集数', {
           episodeExists,
-          targetEpisode: playHistory.episode,
+          historyEpisode: playHistory.episode,
+          targetEpisode,
+          nextEpisode,
+          finished,
           selectedEpisode,
           isEpisodePlaying
         });
-        
-        // 放宽条件：即使 selectedEpisode 已设置，如果集数匹配，也允许续播
-        if (episodeExists && (selectedEpisode === null || selectedEpisode === undefined || String(selectedEpisode) === String(playHistory.episode))) {
+
+        // 允许：未选中集，或当前选中仍是记录集（尚未切到下一集）
+        const canAutoPlay = episodeExists && (
+          selectedEpisode === null
+          || selectedEpisode === undefined
+          || String(selectedEpisode) === String(playHistory.episode)
+          || String(selectedEpisode) === String(targetEpisode)
+        );
+
+        if (canAutoPlay) {
           if (hasAutoPlayFromHistoryRef.current) {
-            wtvPlayLog('history.autoplay.skipDuplicate', { videoId: id, episode: playHistory.episode });
+            wtvPlayLog('history.autoplay.skipDuplicate', { videoId: id, episode: targetEpisode });
             return;
           }
           hasAutoPlayFromHistoryRef.current = true;
-          console.log('✅ 从播放记录自动选择集数:', playHistory.episode, '续播进度:', playHistory.progress);
+          console.log('✅ 从播放记录自动选择集数:', targetEpisode, '续播进度:', progress, 'finished:', finished);
           setTimeout(() => {
-            const progress = Number(playHistory.progress) || 0;
-            const duration = Number(playHistory.duration) || 0;
-            console.log('准备续播，进度:', progress, '总时长:', duration);
-            if (progress > 0 && (duration === 0 || progress < duration)) {
-              console.log('✅ 从播放记录续播，进度:', progress, '总时长:', duration);
-              handlePlayFromTime(playHistory.episode, progress);
+            // 对齐 TV：看完且有下一集 → 下一集从 0；看完无下一集 → 同集从 0；未看完 → 续播
+            if (nextEpisode != null) {
+              console.log('从播放记录进入下一集（本集已看完 ≥95%）:', nextEpisode);
+              handlePlay(nextEpisode);
+              return;
+            }
+            const seekTo = resumeProgress(progress, duration);
+            if (seekTo > 0 && (duration === 0 || seekTo < duration)) {
+              console.log('✅ 从播放记录续播，进度:', seekTo, '总时长:', duration);
+              handlePlayFromTime(playHistory.episode, seekTo);
             } else {
-              console.log('从播放记录从头播放（进度为0或已播放完成）');
+              console.log('从播放记录从头播放（已看完或无有效进度）');
               handlePlay(playHistory.episode);
             }
           }, 300);
@@ -3123,27 +3148,25 @@ const VideoDetail = () => {
             episodeExists,
             selectedEpisode,
             isEpisodePlaying,
-            targetEpisode: playHistory.episode
+            targetEpisode
           });
         }
       } else {
         console.warn('executeAutoPlayFromHistory: episodes 数据未加载');
       }
     } else if (!isEpisodeType && (playHistory.episode === null || playHistory.episode === undefined || playHistory.episode === '')) {
-      // 电影类型，自动开始播放
+      // 电影类型，自动开始播放（对齐 TV：≥95% 从头）
       const progress = Number(playHistory.progress) || 0;
       const duration = Number(playHistory.duration) || 0;
-      console.log('✅ 从播放记录自动播放电影，续播进度:', progress, '总时长:', duration);
+      const seekTo = resumeProgress(progress, duration);
+      console.log('✅ 从播放记录自动播放电影，续播进度:', seekTo, '总时长:', duration);
       hasAutoPlayFromHistoryRef.current = true;
       setTimeout(() => {
-        if (progress > 0 && (duration === 0 || progress < duration)) {
-          console.log('从播放记录续播电影，进度:', progress);
-          // 存储续播时间，等待播放器准备好后设置
-          resumeTimeRef.current = progress;
-          console.log('✅ 设置电影续播时间到 ref:', progress);
+        if (seekTo > 0 && (duration === 0 || seekTo < duration)) {
+          console.log('从播放记录续播电影，进度:', seekTo);
+          resumeTimeRef.current = seekTo;
           handleMoviePlay();
         } else {
-          // 从头播放，清除续播时间
           resumeTimeRef.current = null;
           handleMoviePlay();
         }

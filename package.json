@@ -6,7 +6,7 @@
   ],
   "version": "1.6.8",
   "versionCode": 168,
-  "buildDate": "20261207",
+  "buildDate": "20261208",
   "description": "看视频 - WTV Desktop Application",
   "main": "src/main/main.js",
   "scripts": {

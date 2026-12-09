@@ -32,33 +32,24 @@ const Register = () => {
     }
   }, [isAuthenticated, token, success, navigate]);
 
-  // 验证用户名：长度 6-11，必须是字母和数字的组合
+  // 验证用户名：长度 6-11，可为数字、字母或字母数字组合（与各端一致）
   const validateUsername = (value) => {
     if (!value) {
       setUsernameError('');
       return false;
     }
-    
+
     if (value.length < 6 || value.length > 11) {
       setUsernameError('用户名长度为 6-11 个字符');
       return false;
     }
-    
-    // 检查是否只包含字母和数字
+
+    // 仅允许字母和数字（可纯字母、纯数字或组合）
     if (!/^[a-zA-Z0-9]+$/.test(value)) {
       setUsernameError('用户名只能包含字母和数字');
       return false;
     }
-    
-    // 检查是否同时包含字母和数字
-    const hasLetter = /[a-zA-Z]/.test(value);
-    const hasNumber = /[0-9]/.test(value);
-    
-    if (!hasLetter || !hasNumber) {
-      setUsernameError('用户名必须同时包含字母和数字');
-      return false;
-    }
-    
+
     setUsernameError('');
     return true;
   };
@@ -251,7 +242,7 @@ const Register = () => {
               value={username}
               onChange={handleUsernameChange}
               onBlur={() => validateUsername(username)}
-              placeholder="请输入用户名（6-11位字母和数字组合）"
+              placeholder="请输入用户名（6-11位字母或数字）"
               required
               minLength="6"
               maxLength="11"
